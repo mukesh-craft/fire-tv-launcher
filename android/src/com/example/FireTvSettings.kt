@@ -36,10 +36,21 @@ internal object FireTvSettings {
         }
     }
 
-    fun interruptionFilter(context: Context): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            notifications(context).currentInterruptionFilter
-        } else NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+    enum class DndState { ON, OFF, UNAVAILABLE }
+
+    fun dndState(context: Context): DndState {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return DndState.UNAVAILABLE
+        return try {
+            when (notifications(context).currentInterruptionFilter) {
+                NotificationManager.INTERRUPTION_FILTER_ALL -> DndState.OFF
+                NotificationManager.INTERRUPTION_FILTER_UNKNOWN -> DndState.UNAVAILABLE
+                else -> DndState.ON
+            }
+        } catch (e: SecurityException) {
+            android.util.Log.w("FireTvLauncher", "Unable to read Do Not Disturb status", e)
+            DndState.UNAVAILABLE
+        }
+    }
 
     fun toggleDnd(activity: Activity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {

@@ -1,7 +1,6 @@
 package com.example.firetvlauncher
 
 import android.app.Activity
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -66,7 +65,7 @@ class LauncherSettingsActivity : Activity() {
         val root = column().apply {
             setPadding(px(52), px(34), px(52), px(24))
             background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR, intArrayOf(0xff1d2940.toInt(), 0xff0c101a.toInt())
+                GradientDrawable.Orientation.TL_BR, intArrayOf(0xff10434c.toInt(), 0xff101d31.toInt(), 0xff070b14.toInt())
             )
         }
         root.addView(text("Settings", 38, bold = true))
@@ -76,7 +75,7 @@ class LauncherSettingsActivity : Activity() {
         val list = column().apply { setPadding(px(6), px(6), px(6), px(6)) }
         sidebar.addView(list)
         panes.addView(sidebar, LinearLayout.LayoutParams(px(340), -1).apply { marginEnd = px(20) })
-        detailScroll = scroll().apply { background = surface(0xd9222c3d.toInt(), 24) }
+        detailScroll = scroll().apply { background = surface(0xc0111f32.toInt(), 24) }
         detail = column().apply { setPadding(px(26), px(20), px(26), px(20)) }
         detailScroll.addView(detail)
         panes.addView(detailScroll, LinearLayout.LayoutParams(0, -1, 1f))
@@ -196,10 +195,10 @@ class LauncherSettingsActivity : Activity() {
             }
             Page.NOTIFICATIONS -> {
                 status {
-                    when (FireTvSettings.interruptionFilter(this)) {
-                        NotificationManager.INTERRUPTION_FILTER_ALL -> "Do Not Disturb: Off"
-                        NotificationManager.INTERRUPTION_FILTER_UNKNOWN -> "Do Not Disturb: Unavailable"
-                        else -> "Do Not Disturb: On"
+                    when (FireTvSettings.dndState(this)) {
+                        FireTvSettings.DndState.OFF -> "Do Not Disturb: Off"
+                        FireTvSettings.DndState.UNAVAILABLE -> "Do Not Disturb: Unavailable"
+                        FireTvSettings.DndState.ON -> "Do Not Disturb: On"
                     }
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -274,14 +273,18 @@ class LauncherSettingsActivity : Activity() {
             intArrayOf(0xff101928.toInt(), Color.WHITE)
         ))
         background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), surface(0xffdce9ff.toInt(), 13))
-            addState(intArrayOf(android.R.attr.state_activated), surface(0xff425979.toInt(), 13))
-            addState(intArrayOf(), surface(0xff2a364b.toInt(), 13))
+            addState(intArrayOf(android.R.attr.state_focused), surface(0xff9bf5e2.toInt(), 13))
+            addState(intArrayOf(android.R.attr.state_activated), surface(0xff256062.toInt(), 13))
+            addState(intArrayOf(), surface(0x99263950.toInt(), 13))
         }
         setPadding(px(16), px(8), px(16), px(8))
         minHeight = px(48)
         minimumHeight = px(48)
         stateListAnimator = null
+        setOnFocusChangeListener { view, focused ->
+            val scale = if (focused) 1.018f else 1f
+            view.animate().scaleX(scale).scaleY(scale).setDuration(130).start()
+        }
         setOnClickListener { click() }
         parent.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6) })
     }

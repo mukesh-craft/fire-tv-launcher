@@ -6,7 +6,13 @@
 
 <!-- coderabbit-ai-generated-section:v1:1ac30c763e0ec3877846bfc2926a700920ecf193e5745a75dac5703dd85f7bcc -->
 
-An Android TV launcher with an Apple TV-inspired interface. Kotlin discovers installed apps and handles device actions; Rust renders the interface with OpenGL ES 2.0.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b5d84ecff6d864bee7c924cae355214b40ff28378e010466b83ec64bf0ac935d -->
+
+An Amazon Fire TV launcher with an Apple TV-inspired interface. Kotlin discovers installed apps and handles Fire OS actions; Rust renders the interface with OpenGL ES 2.0.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Launcher preview
 
@@ -20,7 +26,13 @@ An Android TV launcher with an Apple TV-inspired interface. Kotlin discovers ins
 
 ![Mockup of the Fire TV launcher with an artwork backdrop, six-app dock, and highlighted Cinema tile](docs/launcher-preview.svg)
 
-This SVG mockup is drawn in code. Names and artwork are illustrative. On the device, the dock and grid show installed apps, and the focused app supplies the backdrop.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:991a29bc7493b154e8e97320fcfa639aecc13f621d0bb1d1576fde9d04b1f12e -->
+
+The SVG illustrates the earlier layout. Home now pairs a focused title and artwork with a blue-green gradient, mint selection ring and six-column grid. The launcher uses installed banners or icons and shapes text with the Fire OS font.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
@@ -37,7 +49,13 @@ This SVG mockup is drawn in code. Names and artwork are illustrative. On the dev
 
 <!-- coderabbit-ai-generated-section:v1:b2eb07dea723cbe69589cf4fc5c46aa7614414f6e302ce2e33da06e80b56f263 -->
 
-- Browse and launch installed Android TV and Android apps with a remote.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6b169922abc6d2e0cde824bac48db04e20aee744b94165e936a959bbfb8cb979 -->
+
+- Browse and launch installed Fire TV apps with the remote.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - A six-app top row and a scrollable grid of the remaining visible apps.
 - Hide the focused app and restore hidden apps from Control Center. Hidden apps are remembered across restarts.
 - Control Center shortcuts for Wi-Fi, Do Not Disturb, audio and device settings, a browser, and power off. Available actions depend on the device.
@@ -48,7 +66,13 @@ This SVG mockup is drawn in code. Names and artwork are illustrative. On the dev
 
 ## Requirements
 
-- An Android or Fire TV device running Android 5.1 (API 22) or later, with OpenGL ES 2.0 and support for 32-bit ARM (`armeabi-v7a`) apps.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:cba96945fabff8dd2e87fecb596d69925851585feb790fb6ab1cc7e72ac3b8c0 -->
+
+- A Fire TV running Fire OS (Android API 22 or later) with OpenGL ES 2.0. The APK contains `arm64-v8a` for 64-bit Fire OS models and `armeabi-v7a` for existing 32-bit Fire TV targets. Fire OS selects the binary it supports; a 64-bit processor alone does not guarantee 64-bit app support. See [Amazon’s device specifications](https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-streaming-media-player.html).
+
+<!-- /coderabbit-ai-generated:v1 -->
 - JDK 17, Gradle 8.9, Rust with `rustup`, and `cargo-ndk`.
 - Android SDK platform 34, build tools 34.0.0, platform tools, and NDK 25.2.9519653. Android SDK command-line tools provide `sdkmanager`.
 
@@ -58,8 +82,14 @@ Set `ANDROID_HOME` to your Android SDK directory and make `sdkmanager`, `cargo`,
 
 ```sh
 sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0" "platform-tools" "ndk;25.2.9519653"
-rustup target add armv7-linux-androideabi
-cargo install cargo-ndk --locked
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d34439d1d35869e87f21da56a6e8cc26c4e5a4d377e4feb2b78ef0e8acb19789 -->
+
+rustup target add aarch64-linux-android armv7-linux-androideabi
+cargo install cargo-ndk --version 4.1.2 --locked
+
+<!-- /coderabbit-ai-generated:v1 -->
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/25.2.9519653"
 ./build_apk.sh
 ```
@@ -91,12 +121,33 @@ Open **Fire TV Launcher** from the device's apps list. The app declares itself a
 
 - **Directional pad:** move between apps in the dock and grid. In Control Center, use up and down to select an action.
 - **Select:** open the focused app or activate a Control Center action.
-- **Menu**, **Settings**, or **Search:** open or close Control Center.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c2b1e983685875d939bd3b2ae3dbec8e8eff93b41c50ff3a476916d08d75e891 -->
+
+- **Menu** or **Settings:** open or close Control Center. **Menu → Select** opens App Options for the focused app.
+- **Search:** find apps by name or package when Fire OS forwards the key. **Menu → Search Apps** works with a standard D-pad.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Back:** close Control Center, or move the launcher to the background.
 
 <!-- /coderabbit-ai-generated:v1 -->
 
-To hide an app, focus it, open Control Center, and choose **Hide Focused App**. Choose **Show Hidden Apps** to restore all hidden apps.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c0374ed52aa4a679d970329cc20a0e0acc16a04a0cc4fa65b793f0c3f6ff9967 -->
+
+## Organize apps
+
+- **App Options:** Launch, pin or unpin, move within the pinned or unpinned group, rename, set a category or hide. To move, choose the destination number. To clear a name or category, erase the text, then select Save. Pinned apps appear before other apps. Only the first six fit in the dock.
+- **Library:** browse all visible apps, pinned apps, categories or up to 12 recently opened apps. Selecting a result opens its options. Recent means this launcher successfully handed a launch request to Fire OS.
+- **Restore a hidden app** in Library restores one app. **Show Hidden Apps** in Control Center restores all. Hidden apps stay out of search, recents and categories.
+- **App info** and **Choose artwork** require a compatible Fire OS handler. Choose an image with the system picker. The launcher stores a fitted 256×144 PNG in private storage, independent of the original. **Reset artwork** restores the installed artwork. No broad storage permission is required.
+- **Back** dismisses a library sheet. For text entry use the system keyboard, then move down to Save or a search result.
+
+The existing private launcher preferences retain the clock and hidden set. A versioned JSON snapshot stores pin membership, order, names, categories and recents alongside the previous snapshot for recovery. Existing installations start with their original hidden list and default alphabetical order. Invalid snapshots fall back to the previous valid snapshot or defaults. Artwork uses Android AtomicFile separately. Unavailable packages disappear from the catalog; their customizations remain for reinstallation. Clearing the launcher's data erases these preferences and images.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 
@@ -119,9 +170,23 @@ Do Not Disturb requires Android 6.0 or later and notification policy access. TVs
 
 ## Performance on Fire TV
 
-App artwork loads near the visible shelves and uses a bounded cache. The launcher redraws on demand for remote input, visible updates, and animations. Rust runs as a native library inside the Android app sandbox. Fire OS still schedules CPU time, manages memory, and handles display and remote input.
+<!-- coderabbit-ai-generated:v1 -->
 
-To check performance on a 1 GB Fire TV, compare memory at idle, after holding a direction on the remote, and after returning from a video app. With ADB connected, use `adb shell dumpsys meminfo com.example.firetvlauncher` for memory snapshots. Real-device testing is needed to measure frame pacing and remote response.
+<!-- coderabbit-ai-generated-section:v1:41a18e94ed4411516e37c90149b785cb67beee90efc0df108507b98ddd369270 -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:46ddc04e52d6bbb980658f3dd5a98f0626adc01115e94a35a127e558aa26d1e1 -->
+
+The cache counts RGBA icons and single-channel title masks. It admits up to 10 MiB by default, capped at 6 MiB on low-RAM devices. Under pressure it targets 3 MiB and releases the least recently used offscreen textures first. Visible and focused textures stay pinned; new uploads pause if those alone exceed the budget. The fixed UI font, staging buffers, runtime heap and driver overhead are separate.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+For a custom build, pass `-PfireTvArtworkBudgetKiB=8192` and/or `-PfireTvTrimArtworkBudgetKiB=3072` to Gradle. The application redraws on demand for remote input, animations, visible updates, and surface changes.
+
+See [profiling and device checks](docs/fire-tv-verification.md) for a repeatable Fire TV comparison. No Fire TV was available for baseline or after-change measurements in the development sandbox.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Project layout
 
