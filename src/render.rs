@@ -49,7 +49,7 @@ fn load_gl() {
         #[cfg(target_os = "android")]
         {
             let c = CString::new(name).unwrap();
-            eglGetProcAddress(c.as_ptr()) as *const c_void
+            unsafe { eglGetProcAddress(c.as_ptr()) as *const c_void }
         }
         #[cfg(not(target_os = "android"))]
         {
