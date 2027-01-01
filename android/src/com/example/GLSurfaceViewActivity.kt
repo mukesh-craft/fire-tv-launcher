@@ -151,8 +151,8 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             "__exit__" -> moveTaskToBack(true)
             "__power__" -> {
                 try {
-                    val intent = Intent(Intent.ACTION_REQUEST_SHUTDOWN)
-                    intent.putExtra(Intent.EXTRA_KEY_CONFIRM, false)
+                    val intent = Intent("android.intent.action.ACTION_REQUEST_SHUTDOWN")
+                    intent.putExtra("android.intent.extra.KEY_CONFIRM", false)
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(intent)
                 } catch (ignored: Exception) {
