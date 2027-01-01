@@ -60,14 +60,14 @@ object AppQuery {
         val source = drawableBitmap(banner ?: icon)
         if (source != null) {
             if (banner != null) {
-                val scaled = Bitmap.createScaledBitmap(source, width, height, true, true)
+                val scaled = Bitmap.createScaledBitmap(source, width, height, true)
                 canvas.drawBitmap(scaled, 0f, 0f, null)
                 if (scaled !== source) scaled.recycle()
             } else {
                 val scale = minOf(width.toFloat() / source.width, height.toFloat() / source.height)
                 val w = (source.width * scale).toInt().coerceAtLeast(1)
                 val h = (source.height * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(source, w, h, true, true)
+                val scaled = Bitmap.createScaledBitmap(source, w, h, true)
                 canvas.drawBitmap(scaled, ((width - w) / 2).toFloat(), ((height - h) / 2).toFloat(), null)
                 if (scaled !== source) scaled.recycle()
             }
