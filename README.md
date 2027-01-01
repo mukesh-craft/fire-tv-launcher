@@ -98,7 +98,20 @@ Open **Fire TV Launcher** from the device's apps list. The app declares itself a
 
 To hide an app, focus it, open Control Center, and choose **Hide Focused App**. Choose **Show Hidden Apps** to restore all hidden apps.
 
-Do Not Disturb requires Android 6.0 or later and notification policy access. Power off and system settings shortcuts may be unavailable on some devices.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:287b858a04a1ee8850b36d058d91ec17ee0c5af53e5d4784a5c1d61eb3df41b8 -->
+
+## Settings
+
+Open **Control Center → Settings** with the remote. Use Up and Down to find a category, Right or Select to enter its controls, Left to return to the categories, and Back to return to Control Center. The **Sound** shortcut opens the audio page directly.
+
+- **Change here:** media volume and mute on supported audio outputs, Do Not Disturb where permitted, the Home clock format, and hidden app restoration.
+- **Open device settings:** network, display and audio, applications, Bluetooth and remotes, equipment, live TV, Amazon accounts and profiles, preferences, notifications, accessibility, and device maintenance. These shortcuts open the matching system page where available, or the main settings screen with a hint. **Fire TV Settings** opens the full system menu for any option your device provides.
+
+Do Not Disturb requires Android 6.0 or later and notification policy access. TVs and receivers may control their own volume. Fire OS handles account changes, parental controls, HDMI-CEC, updates, restart, and reset. Available system pages and controls vary by model and Fire OS version.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 

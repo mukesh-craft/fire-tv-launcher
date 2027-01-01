@@ -46,7 +46,7 @@ object AppQuery {
         return result.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }
 
-    fun getArtwork(context: Context, packageName: String, label: String): AppArtwork? {
+    fun getArtwork(context: Context, packageName: String, label: String, compact: Boolean): AppArtwork? {
         val pm = context.packageManager
         return try {
             val activity = pm.getLeanbackLaunchIntentForPackage(packageName)?.component
@@ -60,7 +60,7 @@ object AppQuery {
             } catch (_: Exception) {
                 pm.getApplicationIcon(packageName)
             } else null
-            render(packageName, banner ?: icon, banner != null, label)
+            render(packageName, banner ?: icon, banner != null, label, compact)
         } catch (e: Exception) {
             Log.w("FireTvLauncher", "Unable to load artwork for $packageName", e)
             // A load failure may be temporary. A genuinely missing drawable is
@@ -70,15 +70,20 @@ object AppQuery {
     }
 
     private fun rgba(bitmap: Bitmap): ByteArray {
-        val pixels = IntArray(bitmap.width * bitmap.height)
-        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-        val rgba = ByteArray(pixels.size * 4)
-        for (i in pixels.indices) {
-            val color = pixels[i]
-            rgba[i * 4] = (color shr 16).toByte()
-            rgba[i * 4 + 1] = (color shr 8).toByte()
-            rgba[i * 4 + 2] = color.toByte()
-            rgba[i * 4 + 3] = (color ushr 24).toByte()
+        // Convert in strips so the staging array is at most eight rows.
+        val pixels = IntArray(bitmap.width * 8)
+        val rgba = ByteArray(bitmap.width * bitmap.height * 4)
+        var dst = 0
+        for (y in 0 until bitmap.height step 8) {
+            val rows = minOf(8, bitmap.height - y)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, y, bitmap.width, rows)
+            for (i in 0 until bitmap.width * rows) {
+                val color = pixels[i]
+                rgba[dst++] = (color shr 16).toByte()
+                rgba[dst++] = (color shr 8).toByte()
+                rgba[dst++] = color.toByte()
+                rgba[dst++] = (color ushr 24).toByte()
+            }
         }
         return rgba
     }
@@ -106,9 +111,9 @@ object AppQuery {
         }
     }
 
-    private fun render(packageName: String, drawable: Drawable?, isBanner: Boolean, label: String): AppArtwork {
-        val width = 256
-        val height = 144
+    private fun render(packageName: String, drawable: Drawable?, isBanner: Boolean, label: String, compact: Boolean): AppArtwork {
+        val width = if (compact) 192 else 256
+        val height = if (compact) 108 else 144
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)

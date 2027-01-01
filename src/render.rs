@@ -14,13 +14,17 @@ pub const DESIGN_H: f32 = 1080.0;
 pub const GRID_TOP: f32 = 1052.0;
 pub const GRID_STEP: f32 = 228.0;
 pub const TILE_HEIGHT: f32 = 151.0;
+pub fn row_center(row: usize) -> f32 {
+    if row == 0 { 897.0 } else { GRID_TOP + (row - 1) as f32 * GRID_STEP + TILE_HEIGHT * 0.5 }
+}
+
 pub const CONTROL_ACTIONS: [&str; 8] = [
     "__power__", "__wifi__", "__dnd__", "__audio__", "__show_all__", "__firefox__", "__hide__", "__settings__",
 ];
 pub const CONTROL_LABELS: [&str; 8] = [
-    "Power Off", "Wi-Fi Settings", "Do Not Disturb", "Audio Output", "Show Hidden Apps", "Firefox", "Hide Focused App", "Fire TV Settings",
+    "Power Off", "Wi-Fi Settings", "Do Not Disturb", "Sound", "Show Hidden Apps", "Firefox", "Hide Focused App", "Settings",
 ];
-pub const CONTROL_GLYPHS: [&str; 8] = ["P", "W", "D", "A", "R", "F", "H", "X"];
+pub const CONTROL_GLYPHS: [&str; 8] = ["P", "W", "D", "A", "R", "F", "H", "S"];
 
 const FONT_TEX: u32 = u32::MAX;
 
@@ -297,7 +301,13 @@ pub fn ensure_gl() -> bool {
     ensure_gl_locked(&mut slot)
 }
 
-type Batch = Vec<(u32, Vec<Vert>)>;
+// Retain CPU storage across frames. Consecutive draws with one texture
+// share a range, preserving alpha blending order.
+#[derive(Default)]
+struct Batch {
+    vertices: Vec<Vert>,
+    draws: Vec<(u32, i32)>,
+}
 
 fn rgba(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
     [r / 255.0, g / 255.0, b / 255.0, a]
@@ -314,15 +324,12 @@ fn push_quad(batch: &mut Batch, tex: u32, x: f32, y: f32, w: f32, h: f32, uv: [f
         ([x + w, y + h], [uv[2], uv[3]], [hw, hh]),
         ([x, y + h], [uv[0], uv[3]], [-hw, hh]),
     ];
-    let verts = match batch.last_mut() {
-        Some((t, v)) if *t == tex => v,
-        _ => {
-            batch.push((tex, Vec::new()));
-            &mut batch.last_mut().unwrap().1
-        }
-    };
+    match batch.draws.last_mut() {
+        Some((t, count)) if *t == tex => *count += 6,
+        _ => batch.draws.push((tex, 6)),
+    }
     for (pos, uvp, local) in corners {
-        verts.push(Vert { pos, uv: uvp, local, size: [w, h], params: [radius, mode, 0.0], color });
+        batch.vertices.push(Vert { pos, uv: uvp, local, size: [w, h], params: [radius, mode, 0.0], color });
     }
 }
 
@@ -426,24 +433,9 @@ fn focused_global(ui: &UiState, visible: &[usize]) -> Option<usize> {
     }
 }
 
-pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h: i32, clock: &str) -> Option<bool> {
-    if view_w <= 0 || view_h <= 0 {
-        return Some(false);
-    }
-    let mut slot = GLSTATE.lock().unwrap();
-    if !ensure_gl_locked(&mut slot) { return None; }
-    let st = slot.as_ref().unwrap();
-    unsafe {
-        gl::Enable(gl::BLEND);
-        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-        gl::Disable(gl::DEPTH_TEST);
-        gl::Viewport(0, 0, view_w, view_h);
-        gl::ClearColor(11.0 / 255.0, 14.0 / 255.0, 22.0 / 255.0, 1.0);
-        gl::Clear(gl::COLOR_BUFFER_BIT);
-        gl::UseProgram(st.program);
-        gl::Uniform2f(st.u_viewport, DESIGN_W, DESIGN_H);
-    }
-    let mut batch: Batch = Vec::new();
+fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: &str) -> bool {
+    batch.vertices.clear();
+    batch.draws.clear();
     let visible = visible_indices(apps, &ui.hidden);
     let focused = focused_global(ui, &visible);
 
@@ -469,25 +461,25 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
     if let Some(fi) = focused {
         let tex = apps[fi].tex;
         if tex != 0 {
-            push_quad(&mut batch, tex, 0.0, 0.0, DESIGN_W, DESIGN_H, [0.0, 0.0, 1.0, 1.0], 0.0, 3.0, [1.0, 1.0, 1.0, 1.0]);
+            push_quad(batch, tex, 0.0, 0.0, DESIGN_W, DESIGN_H, [0.0, 0.0, 1.0, 1.0], 0.0, 3.0, [1.0, 1.0, 1.0, 1.0]);
         } else {
-            solid(&mut batch, 0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, rgba(11.0, 14.0, 22.0, 1.0));
+            solid(batch, 0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, rgba(11.0, 14.0, 22.0, 1.0));
         }
     } else {
-        solid(&mut batch, 0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, rgba(11.0, 14.0, 22.0, 1.0));
+        solid(batch, 0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, rgba(11.0, 14.0, 22.0, 1.0));
     }
 
     // Top-right clock pill
     let clock_text = if clock.is_empty() { "9:41 AM" } else { clock };
     let pill_w = (font::text_width(clock_text, 3.0) + 36.0).max(176.0);
     let pill_x = DESIGN_W - 56.0 - pill_w;
-    solid(&mut batch, pill_x - 1.5, 47.0, pill_w + 3.0, 67.0, 34.0, rgba(255.0, 255.0, 255.0, 0.16));
-    solid(&mut batch, pill_x, 48.0, pill_w, 64.0, 32.0, rgba(16.0, 18.0, 24.0, 0.55));
-    draw_text(&mut batch, pill_x + pill_w * 0.5, 68.0, 3.0, rgba(255.0, 255.0, 255.0, 0.95), 1, clock_text);
+    solid(batch, pill_x - 1.5, 47.0, pill_w + 3.0, 67.0, 34.0, rgba(255.0, 255.0, 255.0, 0.16));
+    solid(batch, pill_x, 48.0, pill_w, 64.0, 32.0, rgba(16.0, 18.0, 24.0, 0.55));
+    draw_text(batch, pill_x + pill_w * 0.5, 68.0, 3.0, rgba(255.0, 255.0, 255.0, 0.95), 1, clock_text);
 
     if visible.is_empty() {
-        draw_text(&mut batch, DESIGN_W * 0.5, 470.0, 5.0, rgba(255.0, 255.0, 255.0, 0.9), 1, "NO APPS FOUND");
-        draw_text(&mut batch, DESIGN_W * 0.5, 545.0, 2.0, rgba(220.0, 225.0, 235.0, 0.65), 1, "PRESS MENU FOR SETTINGS");
+        draw_text(batch, DESIGN_W * 0.5, 470.0, 5.0, rgba(255.0, 255.0, 255.0, 0.9), 1, "NO APPS FOUND");
+        draw_text(batch, DESIGN_W * 0.5, 545.0, 2.0, rgba(220.0, 225.0, 235.0, 0.65), 1, "PRESS MENU FOR SETTINGS");
     }
 
     // The top row and subsequent grid share the same vertical scroll position.
@@ -498,24 +490,21 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
     if (target_off - ui.dock_off).abs() < 0.2 { ui.dock_off = target_off; } else { animating = true; }
     let offset = ui.dock_off;
     if !visible.is_empty() {
-        solid(&mut batch, 40.0, 784.0 - offset, 1828.0, 228.0, 51.0, rgba(255.0, 255.0, 255.0, 0.14));
-        solid(&mut batch, 42.0, 786.0 - offset, 1824.0, 224.0, 49.0, rgba(17.0, 19.0, 25.0, 0.42));
+        solid(batch, 40.0, 784.0 - offset, 1828.0, 228.0, 51.0, rgba(255.0, 255.0, 255.0, 0.14));
+        solid(batch, 42.0, 786.0 - offset, 1824.0, 224.0, 49.0, rgba(17.0, 19.0, 25.0, 0.42));
         // Draw the selected tile last so its expanded focus state stays above its neighbours.
         for selected in [false, true] {
             for (pos, &gi) in visible.iter().enumerate() {
-                let (row, col, cy) = if pos < HOME_COLUMNS {
-                    (0, pos, 897.0 - offset)
-                } else {
-                    let grid_pos = pos - HOME_COLUMNS;
-                    (1, grid_pos % HOME_COLUMNS, GRID_TOP + (grid_pos / HOME_COLUMNS) as f32 * GRID_STEP + TILE_HEIGHT * 0.5 - offset)
-                };
+                let row = usize::from(pos >= HOME_COLUMNS);
+                let col = pos % HOME_COLUMNS;
+                let cy = row_center(pos / HOME_COLUMNS) - offset;
                 if cy + 120.0 < 0.0 || cy - 120.0 > DESIGN_H { continue; }
                 let is_f = if row == 0 { ui.row == 0 && pos == ui.fav_col } else { ui.row == 1 && pos == ui.dock_col };
                 if is_f != selected { continue; }
                 let cx = 214.0 + col as f32 * 297.0;
-                draw_card(&mut batch, apps[gi].tex, cx, cy, 250.0, TILE_HEIGHT, 27.0, scale_for(ui, row, pos, is_f));
+                draw_card(batch, apps[gi].tex, cx, cy, 250.0, TILE_HEIGHT, 27.0, scale_for(ui, row, pos, is_f));
                 if is_f && row == 1 {
-                    draw_app_label(&mut batch, &apps[gi], cx, cy + 100.0, 2.0, rgba(255.0, 255.0, 255.0, 0.92), 1);
+                    draw_app_label(batch, &apps[gi], cx, cy + 100.0, 2.0, rgba(255.0, 255.0, 255.0, 0.92), 1);
                 }
             }
         }
@@ -526,9 +515,9 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
         let t = ui.panel_t;
         let pw = 560.0f32;
         let px = DESIGN_W - pw * t;
-        solid(&mut batch, px - 14.0, -20.0, 14.0, DESIGN_H + 40.0, 0.0, rgba(0.0, 0.0, 0.0, 0.35 * t));
-        solid(&mut batch, px, -20.0, pw + 20.0, DESIGN_H + 40.0, 0.0, rgba(26.0, 28.0, 35.0, 0.94 * t));
-        draw_text(&mut batch, px + 36.0, 52.0, 3.0, rgba(255.0, 255.0, 255.0, 0.96 * t), 0, "CONTROL CENTER");
+        solid(batch, px - 14.0, -20.0, 14.0, DESIGN_H + 40.0, 0.0, rgba(0.0, 0.0, 0.0, 0.35 * t));
+        solid(batch, px, -20.0, pw + 20.0, DESIGN_H + 40.0, 0.0, rgba(26.0, 28.0, 35.0, 0.94 * t));
+        draw_text(batch, px + 36.0, 52.0, 3.0, rgba(255.0, 255.0, 255.0, 0.96 * t), 0, "CONTROL CENTER");
         let mut y = 132.0f32;
         for (idx, (label, glyph)) in CONTROL_LABELS.iter().zip(CONTROL_GLYPHS.iter()).enumerate() {
             let is_f = idx == ui.control_idx;
@@ -538,23 +527,23 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
             let rx = px + 32.0;
             let ry = y - (s - 1.0) * 10.0;
             if is_f {
-                solid(&mut batch, rx - 3.0, ry - 3.0, pw - 64.0 + 6.0, row_h + 6.0, 30.0, rgba(255.0, 255.0, 255.0, 0.85 * t));
-                solid(&mut batch, rx, ry, pw - 64.0, row_h, 28.0, rgba(255.0, 255.0, 255.0, 0.16 * t));
+                solid(batch, rx - 3.0, ry - 3.0, pw - 64.0 + 6.0, row_h + 6.0, 30.0, rgba(255.0, 255.0, 255.0, 0.85 * t));
+                solid(batch, rx, ry, pw - 64.0, row_h, 28.0, rgba(255.0, 255.0, 255.0, 0.16 * t));
             } else {
-                solid(&mut batch, rx, ry, pw - 64.0, row_h, 28.0, rgba(255.0, 255.0, 255.0, 0.07 * t));
+                solid(batch, rx, ry, pw - 64.0, row_h, 28.0, rgba(255.0, 255.0, 255.0, 0.07 * t));
             }
             let cy = ry + row_h * 0.5 - lift_cy * 0.2;
             let d = if idx == 0 { 64.0 } else { 56.0 };
             let circle_col = if is_f { rgba(255.0, 255.0, 255.0, 0.95 * t) } else { rgba(255.0, 255.0, 255.0, 0.14 * t) };
-            solid(&mut batch, rx + 24.0, cy - d * 0.5, d, d, d * 0.5, circle_col);
+            solid(batch, rx + 24.0, cy - d * 0.5, d, d, d * 0.5, circle_col);
             let glyph_col = if is_f { rgba(20.0, 22.0, 28.0, 0.95 * t) } else { rgba(255.0, 255.0, 255.0, 0.9 * t) };
-            draw_text(&mut batch, rx + 24.0 + d * 0.5, cy - 0.5 * (7.0 * 3.0) * 0.5 - 2.0, 3.0, glyph_col, 1, glyph);
+            draw_text(batch, rx + 24.0 + d * 0.5, cy - 0.5 * (7.0 * 3.0) * 0.5 - 2.0, 3.0, glyph_col, 1, glyph);
             let txt_col = if is_f { rgba(255.0, 255.0, 255.0, 0.98 * t) } else { rgba(235.0, 238.0, 245.0, 0.82 * t) };
             let label_y = cy - 7.0 * 1.5;
             if idx == 0 {
-                draw_text(&mut batch, rx + 112.0, label_y, 3.0, txt_col, 0, "POWER OFF");
+                draw_text(batch, rx + 112.0, label_y, 3.0, txt_col, 0, "POWER OFF");
             } else {
-                draw_text(&mut batch, rx + 104.0, label_y, 3.0, txt_col, 0, label);
+                draw_text(batch, rx + 104.0, label_y, 3.0, txt_col, 0, label);
             }
             let suffix: Option<&str> = match idx {
                 2 => Some(if ui.dnd { "ON" } else { "OFF" }),
@@ -562,34 +551,63 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
             };
             if let Some(suf) = suffix {
                 let sc = if suf == "ON" { rgba(140.0, 200.0, 255.0, 0.95 * t) } else { rgba(200.0, 205.0, 215.0, 0.7 * t) };
-                draw_text(&mut batch, rx + pw - 64.0 - 24.0, label_y + 4.0, 2.0, sc, 2, suf);
+                draw_text(batch, rx + pw - 64.0 - 24.0, label_y + 4.0, 2.0, sc, 2, suf);
             }
             y += row_h + (if idx == 0 { 22.0 } else { 14.0 });
         }
-        draw_text(&mut batch, px + pw * 0.5, y + 8.0, 1.5, rgba(220.0, 225.0, 235.0, 0.6 * t), 1, "BACK TO CLOSE");
+        draw_text(batch, px + pw * 0.5, y + 8.0, 1.5, rgba(220.0, 225.0, 235.0, 0.6 * t), 1, "BACK TO CLOSE");
     }
 
+    animating
+}
+
+pub fn render_frame_gl(view_w: i32, view_h: i32) -> Option<bool> {
+    if view_w <= 0 || view_h <= 0 { return Some(false); }
+
+    // Only the GL thread changes textures. Input may update focus while
+    // the driver consumes the prepared frame.
+    static FRAME: Mutex<Batch> = Mutex::new(Batch { vertices: Vec::new(), draws: Vec::new() });
+    let mut batch = FRAME.lock().unwrap();
+    let animating = {
+        let apps = crate::APPS.lock().unwrap();
+        let mut ui = crate::UI.lock().unwrap();
+        let clock = crate::CLOCK.lock().unwrap();
+        prepare_frame(&mut batch, &apps, &mut ui, &clock)
+    };
+    let mut slot = GLSTATE.lock().unwrap();
+    if !ensure_gl_locked(&mut slot) { return None; }
+    let st = slot.as_ref().unwrap();
+    unsafe {
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::Disable(gl::DEPTH_TEST);
+        gl::Viewport(0, 0, view_w, view_h);
+        gl::ClearColor(11.0 / 255.0, 14.0 / 255.0, 22.0 / 255.0, 1.0);
+        gl::Clear(gl::COLOR_BUFFER_BIT);
+        gl::UseProgram(st.program);
+        gl::Uniform2f(st.u_viewport, DESIGN_W, DESIGN_H);
+    }
     // Flush batches
     unsafe {
         gl::BindBuffer(gl::ARRAY_BUFFER, st.vbo);
-        for (tex, verts) in batch.iter() {
-            if verts.is_empty() {
-                continue;
-            }
-            gl::BufferData(gl::ARRAY_BUFFER, (verts.len() * mem::size_of::<Vert>()) as isize, verts.as_ptr().cast::<c_void>(), gl::DYNAMIC_DRAW);
-            let stride = mem::size_of::<Vert>() as i32;
-            for loc in 0..6u32 {
-                gl::EnableVertexAttribArray(loc);
-            }
-            gl::VertexAttribPointer(0, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, pos) as *const c_void);
-            gl::VertexAttribPointer(1, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, uv) as *const c_void);
-            gl::VertexAttribPointer(2, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, local) as *const c_void);
-            gl::VertexAttribPointer(3, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, size) as *const c_void);
-            gl::VertexAttribPointer(4, 3, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, params) as *const c_void);
-            gl::VertexAttribPointer(5, 4, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, color) as *const c_void);
-            let bind_tex = if *tex == FONT_TEX { st.font_tex } else if *tex == 0 { st.dummy_tex } else { *tex };
+        let verts = &batch.vertices;
+        gl::BufferData(gl::ARRAY_BUFFER, (verts.len() * mem::size_of::<Vert>()) as isize, verts.as_ptr().cast::<c_void>(), gl::DYNAMIC_DRAW);
+        let stride = mem::size_of::<Vert>() as i32;
+        for loc in 0..6u32 {
+            gl::EnableVertexAttribArray(loc);
+        }
+        gl::VertexAttribPointer(0, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, pos) as *const c_void);
+        gl::VertexAttribPointer(1, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, uv) as *const c_void);
+        gl::VertexAttribPointer(2, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, local) as *const c_void);
+        gl::VertexAttribPointer(3, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, size) as *const c_void);
+        gl::VertexAttribPointer(4, 3, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, params) as *const c_void);
+        gl::VertexAttribPointer(5, 4, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, color) as *const c_void);
+        let mut first = 0;
+        for &(tex, count) in &batch.draws {
+            let bind_tex = if tex == FONT_TEX { st.font_tex } else if tex == 0 { st.dummy_tex } else { tex };
             gl::BindTexture(gl::TEXTURE_2D, bind_tex);
-            gl::DrawArrays(gl::TRIANGLES, 0, verts.len() as i32);
+            gl::DrawArrays(gl::TRIANGLES, first, count);
+            first += count;
         }
         gl::BindBuffer(gl::ARRAY_BUFFER, 0);
     }

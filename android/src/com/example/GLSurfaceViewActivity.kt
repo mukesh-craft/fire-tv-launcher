@@ -1,8 +1,8 @@
 package com.example.firetvlauncher
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.NotificationManager
-import android.content.ComponentName
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ComponentCallbacks2
@@ -64,6 +64,12 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private val appSnapshot = AtomicReference<List<AppInfo>?>(null)
     private data class ArtworkResult(val packageName: String, val label: String, val updatedAt: Long, val artwork: AppArtwork?, val generation: Int)
     private val pendingArtwork = AtomicReference<ArtworkResult?>(null)
+    private val compactArtwork by lazy {
+        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val memory = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(memory)
+        manager.isLowRamDevice || memory.totalMem <= 1024L * 1024 * 1024
+    }
     private val artworkLoading = AtomicBoolean(false)
     private val retryWakePending = AtomicBoolean(false)
     private val invalidateArtwork = AtomicBoolean(false)
@@ -75,11 +81,13 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private var receiverRegistered = false
     // Accessed only by the GL thread. App metadata does not contain image pixels.
     private var renderedApps: List<AppInfo>? = null
-    private val preferences by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
+    private val preferences by lazy { getSharedPreferences(FireTvSettings.PREFS, MODE_PRIVATE) }
     private val retryWake = Runnable {
         retryWakePending.set(false)
         if (!destroyed) glView.requestRender()
     }
+
+    private val refreshAfterChanges = Runnable { if (!destroyed) refreshApps() }
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -87,7 +95,9 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             val packageName = intent.data?.schemeSpecificPart
             if (packageName.isNullOrEmpty()) invalidateArtwork.set(true)
             else invalidatedPackages.add(packageName)
-            refreshApps()
+            // Package replacement can emit several broadcasts in one burst.
+            handler.removeCallbacks(refreshAfterChanges)
+            handler.postDelayed(refreshAfterChanges, 150)
         }
     }
 
@@ -108,7 +118,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun showFallback() {
         if (destroyed || isFinishing) return
-        val hidden = preferences.getStringSet("hidden", emptySet()).orEmpty()
+        val hidden = preferences.getStringSet(FireTvSettings.HIDDEN_APPS, emptySet()).orEmpty()
         val apps = appSnapshot.get().orEmpty().filterNot { it.packageName in hidden }
         val list = fallbackList ?: ListView(this).also {
             fallbackList = it
@@ -122,7 +132,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
                 addView(Button(this@GLSurfaceViewActivity).apply {
                     text = "Show hidden apps"
                     setOnClickListener {
-                        preferences.edit().remove("hidden").apply()
+                        preferences.edit().remove(FireTvSettings.HIDDEN_APPS).apply()
                         syncHiddenApps()
                         showFallback()
                     }
@@ -144,7 +154,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         try {
             appLoader.execute {
                 val artwork = try {
-                    AppQuery.getArtwork(applicationContext, packageName, label)
+                    AppQuery.getArtwork(applicationContext, packageName, label, compactArtwork)
                 } catch (e: OutOfMemoryError) {
                     Log.e("FireTvLauncher", "Not enough memory for app artwork", e)
                     null
@@ -163,27 +173,29 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun syncHiddenApps() {
-        nativeSetHidden(JSONArray(preferences.getStringSet("hidden", emptySet()).orEmpty().toList()).toString())
+        nativeSetHidden(JSONArray(preferences.getStringSet(FireTvSettings.HIDDEN_APPS, emptySet()).orEmpty().toList()).toString())
     }
 
     private fun syncDnd() {
-        val enabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            val filter = nm.currentInterruptionFilter
-            filter != NotificationManager.INTERRUPTION_FILTER_ALL && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
-        } else false
+        val filter = FireTvSettings.interruptionFilter(this)
+        val enabled = filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+            filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
         nativeSetDnd(enabled)
+    }
+
+    private fun updateClock() {
+        val pattern = if (preferences.getBoolean(FireTvSettings.CLOCK_24H, false)) "HH:mm" else "h:mm a"
+        nativeSetClock(SimpleDateFormat(pattern, Locale.US).format(Date()).uppercase(Locale.US))
     }
 
     private val clockTick = object : Runnable {
         override fun run() {
             try {
-                val fmt = SimpleDateFormat("h:mm a", Locale.US)
-                nativeSetClock(fmt.format(Date()).uppercase(Locale.US))
+                updateClock()
                 glView.requestRender()
             } catch (ignored: Exception) {
             }
-            handler.postDelayed(this, 20000)
+            handler.postDelayed(this, 60_000L - System.currentTimeMillis() % 60_000L)
         }
     }
 
@@ -200,7 +212,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         glView.requestFocus()
         glView.requestRender()
         try {
-            nativeSetClock(SimpleDateFormat("h:mm a", Locale.US).format(Date()).uppercase(Locale.US))
+            updateClock()
         } catch (ignored: Exception) {
         }
     }
@@ -231,7 +243,8 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         glView.onResume()
         handler.removeCallbacks(clockTick)
         handler.post(clockTick)
-        nativeSetArtworkLimit(32)
+        nativeSetArtworkLimit(30)
+        syncHiddenApps()
         syncDnd()
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -249,6 +262,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onPause() {
         handler.removeCallbacks(clockTick)
+        handler.removeCallbacks(refreshAfterChanges)
         if (receiverRegistered) {
             unregisterReceiver(packageReceiver)
             receiverRegistered = false
@@ -304,6 +318,10 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             if (fallbackActive.compareAndSet(false, true)) runOnUiThread { showFallback() }
             return
         }
+        if (frame > 0) glView.requestRender()
+        // Completion always requests a frame. Avoid duplicating JNI cache
+        // scans and package string creation while the worker is busy.
+        if (artworkLoading.get()) return
         val packageName = nativeNextArtwork()
         if (packageName?.startsWith("__retry__:") == true) {
             val delay = packageName.substringAfter(':').toLongOrNull()?.coerceIn(1L, 1000L) ?: 500L
@@ -313,39 +331,21 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         } else if (packageName != null && artworkLoading.compareAndSet(false, true)) {
             loadArtwork(packageName)
         }
-        if (frame > 0) glView.requestRender()
     }
 
     private fun launchPackage(pkg: String) {
         val pm = packageManager
-        val intents = listOfNotNull(pm.getLeanbackLaunchIntentForPackage(pkg), pm.getLaunchIntentForPackage(pkg))
-        for (intent in intents.distinctBy { it.component }) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        for (leanback in listOf(true, false)) {
             try {
+                val intent = (if (leanback) pm.getLeanbackLaunchIntentForPackage(pkg)
+                    else pm.getLaunchIntentForPackage(pkg)) ?: continue
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(intent)
                 return
             } catch (ignored: Exception) {
             }
         }
         Toast.makeText(this, pkg, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun openFireSettings() {
-        try {
-            val intent = Intent()
-            intent.component = ComponentName("com.amazon.tv.launcher", "com.amazon.tv.launcher.ui.MainSettingsActivity")
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            return
-        } catch (ignored: Exception) {
-        }
-        try {
-            val intent = Intent(Settings.ACTION_SETTINGS)
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-        } catch (ignored: Exception) {
-            Toast.makeText(this, "Settings unavailable", Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun handleResult(result: String?) {
@@ -364,33 +364,13 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
                     Toast.makeText(this, "Power off not available on this device", Toast.LENGTH_LONG).show()
                 }
             }
-            "__wifi__" -> {
-                try {
-                    val intent = Intent(Settings.ACTION_WIFI_SETTINGS)
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(intent)
-                } catch (ignored: Exception) {
-                    openFireSettings()
-                }
-            }
+            "__wifi__" -> FireTvSettings.open(this, Settings.ACTION_WIFI_SETTINGS, "Network")
             "__dnd__" -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-                    try {
-                        if (!nm.isNotificationPolicyAccessGranted) {
-                            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-                        } else {
-                            val on = nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
-                            nm.setInterruptionFilter(if (on) NotificationManager.INTERRUPTION_FILTER_NONE else NotificationManager.INTERRUPTION_FILTER_ALL)
-                        }
-                    } catch (e: Exception) {
-                        Toast.makeText(this, "Do Not Disturb unavailable", Toast.LENGTH_SHORT).show()
-                    } finally {
-                        syncDnd()
-                    }
-                } else Toast.makeText(this, "Do Not Disturb unavailable", Toast.LENGTH_SHORT).show()
+                FireTvSettings.toggleDnd(this)
+                syncDnd()
             }
-            "__audio__", "__settings__" -> openFireSettings()
+            "__audio__" -> LauncherSettingsActivity.open(this, LauncherSettingsActivity.Page.AUDIO)
+            "__settings__" -> LauncherSettingsActivity.open(this)
             "__firefox__" -> {
                 val pm = packageManager
                 if (pm.getLaunchIntentForPackage("org.mozilla.tv.firefox") != null) {
@@ -405,12 +385,12 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
                     }
                 }
             }
-            "__show_all__" -> preferences.edit().remove("hidden").apply()
+            "__show_all__" -> preferences.edit().remove(FireTvSettings.HIDDEN_APPS).apply()
             "__hide__", "__close__" -> Unit
             else -> if (result.startsWith("__hide__:")) {
-                val hidden = preferences.getStringSet("hidden", emptySet()).orEmpty().toMutableSet()
+                val hidden = preferences.getStringSet(FireTvSettings.HIDDEN_APPS, emptySet()).orEmpty().toMutableSet()
                 hidden.add(result.removePrefix("__hide__:"))
-                preferences.edit().putStringSet("hidden", hidden).apply()
+                preferences.edit().putStringSet(FireTvSettings.HIDDEN_APPS, hidden).apply()
             } else launchPackage(result)
         }
     }
