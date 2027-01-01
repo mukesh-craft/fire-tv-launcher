@@ -1,11 +1,11 @@
 plugins {
-    id("com.android.application")
-    id("kotlin-android")
+    id("com.android.application") version "8.5.2"
+    id("org.jetbrains.kotlin.android") version "2.0.20"
 }
 
 android {
     namespace = "com.example.firetvlauncher"
-    compileSdk = 30
+    compileSdk = 34
 
     defaultConfig {
         applicationId = "com.example.firetvlauncher"
@@ -13,20 +13,23 @@ android {
         targetSdk = 30
         versionCode = 1
         versionName = "1.0"
+        ndk {
+            abiFilters += listOf("armeabi-v7a")
+        }
     }
 
     buildTypes {
-        release {
+        getByName("release") {
             isMinifyEnabled = false
         }
     }
 
     sourceSets {
-        getByName("src") {
+        getByName("main") {
+            manifest.srcFile("AndroidManifest.xml")
             java.srcDirs("android/src")
-        }
-        getByName("jniLibs") {
-            srcDirs("android/src/main/jniLibs")
+            res.srcDirs("res")
+            jniLibs.srcDirs("android/src/main/jniLibs")
         }
     }
 }

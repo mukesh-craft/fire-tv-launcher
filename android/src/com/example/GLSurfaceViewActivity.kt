@@ -2,74 +2,77 @@ package com.example.firetvlauncher
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Canvas
 import android.opengl.GLSurfaceView
+import android.os.Bundle
 import android.view.KeyEvent
-import android.view.View
-import android.view.Window
-import android.view.WindowManager
-import javax.microedition.khronos.egl.EGL
 import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.egl.EGLContext
-import javax.microedition.khronos.egl.EGLDisplay
-import javax.microedition.khronos.egl.EGLSurface
-import java.lang.Class
-import java.lang.reflect.Method
+import javax.microedition.khronos.opengles.GL10
 
-class GLSurfaceViewActivity : Activity() {
-    private var glView: GLSurfaceView? = null
-    private var eglContext: EGLContext? = null
-    private var surfaceChanged = false
-
-    companion object {
-        private var glSurfaceView: GLSurfaceView? = null
-        private var eglCtx: EGLContext? = null
-
-        fun loadApp(context: android.content.Context) {
-            // Load Rust library "fire_tv_launcher"
-            System.loadLibrary("fire_tv_launcher")
-        }
+class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
+    init {
+        System.loadLibrary("fire_tv_launcher")
     }
+
+    private external fun nativeSetApps(apps: List<AppInfo>)
+    private external fun nativeOnResize(width: Int, height: Int)
+    private external fun nativeOnDpad(direction: Int, pressed: Boolean): String?
+    private external fun nativeRenderFrame()
+
+    private lateinit var glView: GLSurfaceView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val view = GLSurfaceView(this)
-        view.setZOrderMediaOverlay(true)
-        view.setZOrderOnTop(true)
-        view.setShowWhenLocked(true)
-        glView = view
-        // Initialize EGL
-        val eglDisplay = eglGetDisplay()
-        if (eglDisplay != EGL_NO_DISPLAY) {
-            val eglConfig = eglChooseConfig(eglDisplay, eglCreateConfig(), 1, IntArray(1), 0, 0)
-            if (eglConfig != null) {
-                eglCtx = eglCreateContext(eglDisplay, eglConfig, null, 0, 0)
-            }
-        }
-        // Load apps on a background thread
+        glView = GLSurfaceView(this)
+        glView.setEGLContextClientVersion(2)
+        glView.setRenderer(this)
+        glView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        setContentView(glView)
         Thread {
-            val apps = AppQuery.getApps(this)
-            // Pass to nativeSetApps via JNI
-            val env = getSystemService(android.content.Context.JNIEnv) as android.os.IBinder
-            // Placeholder: call nativeSetApps through JNI
-            // Real code would use JNIEnv to invoke Java_com_example_GLSurfaceViewActivity_nativeSetApps
+            try {
+                val apps = AppQuery.getApps(this)
+                nativeSetApps(apps)
+            } catch (ignored: Exception) {
+            }
         }.start()
     }
 
-    override fun onSurfaceChanged(holder: SurfaceHolder?, format: Int, width: Int, height: Int) {
-        val surface = holder?.surfaceView?.holder?.surface ?: return
-        if (eglCtx != null) {
-            glViewport(0, 0, width, height)
-            // Call nativeOnResize via JNI
+    override fun onResume() {
+        super.onResume()
+        glView.onResume()
+    }
+
+    override fun onPause() {
+        glView.onPause()
+        super.onPause()
+    }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) = Unit
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        nativeOnResize(width, height)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        nativeRenderFrame()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val direction = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> 0
+            KeyEvent.KEYCODE_DPAD_DOWN -> 1
+            KeyEvent.KEYCODE_DPAD_LEFT -> 2
+            KeyEvent.KEYCODE_DPAD_RIGHT -> 3
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> 4
+            else -> return super.onKeyDown(keyCode, event)
         }
-    }
-
-    override fun onDrawFrame(l: Double) {
-        // Call nativeRenderFrame via JNI
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        // Handle D-pad keys via nativeOnDpad
-        return false
+        val pressed = event.action == KeyEvent.ACTION_DOWN
+        val pkg = nativeOnDpad(direction, pressed)
+        if (pressed && pkg != null) {
+            packageManager.getLaunchIntentForPackage(pkg)?.let { intent ->
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+            }
+        }
+        return true
     }
 }
