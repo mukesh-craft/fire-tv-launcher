@@ -65,6 +65,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private data class ArtworkResult(val packageName: String, val label: String, val updatedAt: Long, val artwork: AppArtwork?, val generation: Int)
     private val pendingArtwork = AtomicReference<ArtworkResult?>(null)
     private val artworkLoading = AtomicBoolean(false)
+    private val retryWakePending = AtomicBoolean(false)
     private val invalidateArtwork = AtomicBoolean(false)
     private val invalidatedPackages = ConcurrentLinkedQueue<String>()
     private val artworkGeneration = AtomicInteger(0)
@@ -75,6 +76,10 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     // Accessed only by the GL thread. App metadata does not contain image pixels.
     private var renderedApps: List<AppInfo>? = null
     private val preferences by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
+    private val retryWake = Runnable {
+        retryWakePending.set(false)
+        if (!destroyed) glView.requestRender()
+    }
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -198,7 +203,6 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             nativeSetClock(SimpleDateFormat("h:mm a", Locale.US).format(Date()).uppercase(Locale.US))
         } catch (ignored: Exception) {
         }
-        handler.post(clockTick)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -217,6 +221,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     override fun onDestroy() {
         destroyed = true
         handler.removeCallbacks(clockTick)
+        handler.removeCallbacks(retryWake)
         appLoader.shutdownNow()
         super.onDestroy()
     }
@@ -224,6 +229,8 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     override fun onResume() {
         super.onResume()
         glView.onResume()
+        handler.removeCallbacks(clockTick)
+        handler.post(clockTick)
         nativeSetArtworkLimit(32)
         syncDnd()
         val filter = IntentFilter().apply {
@@ -241,11 +248,14 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     override fun onPause() {
+        handler.removeCallbacks(clockTick)
         if (receiverRegistered) {
             unregisterReceiver(packageReceiver)
             receiverRegistered = false
         }
         glView.onPause()
+        handler.removeCallbacks(retryWake)
+        retryWakePending.set(false)
         super.onPause()
     }
 
@@ -295,7 +305,12 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             return
         }
         val packageName = nativeNextArtwork()
-        if (packageName != null && artworkLoading.compareAndSet(false, true)) {
+        if (packageName?.startsWith("__retry__:") == true) {
+            val delay = packageName.substringAfter(':').toLongOrNull()?.coerceIn(1L, 1000L) ?: 500L
+            if (retryWakePending.compareAndSet(false, true) && !handler.postDelayed(retryWake, delay)) {
+                retryWakePending.set(false)
+            }
+        } else if (packageName != null && artworkLoading.compareAndSet(false, true)) {
             loadArtwork(packageName)
         }
         if (frame > 0) glView.requestRender()

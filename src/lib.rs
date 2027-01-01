@@ -12,7 +12,7 @@ use std::io;
 use std::ptr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct AppEntry {
@@ -26,6 +26,8 @@ pub struct AppEntry {
     pub width: i32,
     pub height: i32,
     pub artwork_attempted: bool,
+    pub artwork_failures: u8,
+    pub artwork_retry_at: Option<Instant>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -61,7 +63,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         UiState {
-            row: 1,
+            row: 0,
             fav_col: 0,
             dock_col: 0,
             control_open: false,
@@ -71,7 +73,7 @@ impl Default for UiState {
             dnd: false,
             fav_off: 0.0,
             dock_off: 0.0,
-            anim_from_row: 1,
+            anim_from_row: 0,
             anim_from_idx: 0,
             anim_started: None,
             last_frame: None,
@@ -80,7 +82,7 @@ impl Default for UiState {
 }
 
 static APPS: Mutex<Vec<AppEntry>> = Mutex::new(Vec::new());
-static UI: Mutex<UiState> = Mutex::new(UiState { row: 1, fav_col: 0, dock_col: 0, control_open: false, panel_t: 0.0, control_idx: 0, hidden: Vec::new(), dnd: false, fav_off: 0.0, dock_off: 0.0, anim_from_row: 1, anim_from_idx: 0, anim_started: None, last_frame: None });
+static UI: Mutex<UiState> = Mutex::new(UiState { row: 0, fav_col: 0, dock_col: 0, control_open: false, panel_t: 0.0, control_idx: 0, hidden: Vec::new(), dnd: false, fav_off: 0.0, dock_off: 0.0, anim_from_row: 0, anim_from_idx: 0, anim_started: None, last_frame: None });
 static VIEW_W: Mutex<i32> = Mutex::new(0);
 static VIEW_H: Mutex<i32> = Mutex::new(0);
 static CLOCK: Mutex<String> = Mutex::new(String::new());
@@ -121,18 +123,24 @@ fn visible_count(apps: &[AppEntry], hidden: &[String]) -> usize {
     apps.iter().filter(|a| !hidden.iter().any(|h| h == &a.package)).count()
 }
 
+const HOME_COLUMNS: usize = 6;
+
 fn clamp_cols(ui: &mut UiState, count: usize) {
     if count == 0 {
+        ui.row = 0;
         ui.fav_col = 0;
         ui.dock_col = 0;
         return;
     }
-    let fav_max = count.min(8) - 1;
-    if ui.fav_col > fav_max {
-        ui.fav_col = fav_max;
-    }
-    if ui.dock_col > count - 1 {
-        ui.dock_col = count - 1;
+    ui.fav_col = ui.fav_col.min(count.min(HOME_COLUMNS) - 1);
+    if count <= HOME_COLUMNS {
+        if ui.row == 1 {
+            ui.fav_col = ui.dock_col.min(count - 1);
+            ui.row = 0;
+        }
+        ui.dock_col = 0;
+    } else {
+        ui.dock_col = ui.dock_col.clamp(HOME_COLUMNS, count - 1);
     }
 }
 
@@ -148,7 +156,7 @@ fn focused_package(apps: &[AppEntry], ui: &UiState) -> Option<String> {
         return None;
     }
     if ui.row == 0 {
-        let favs = &visible[..visible.len().min(8)];
+        let favs = &visible[..visible.len().min(HOME_COLUMNS)];
         favs.get(ui.fav_col).map(|a| a.package.clone())
     } else {
         visible.get(ui.dock_col).map(|a| a.package.clone())
@@ -165,6 +173,8 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         app.tex = 0;
         app.title_tex = 0;
         app.artwork_attempted = false;
+        app.artwork_failures = 0;
+        app.artwork_retry_at = None;
     }
 }
 
@@ -197,7 +207,52 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
 // Keep enough textures for both shelves, the focused item, and nearby items.
 // At 256x144 RGBA this limits resident icon textures to about 4.5 MiB.
 const MAX_ARTWORK_TEXTURES: usize = 32;
+const MAX_ARTWORK_RETRIES: u8 = 2;
 static ARTWORK_LIMIT: AtomicUsize = AtomicUsize::new(MAX_ARTWORK_TEXTURES);
+
+fn artwork_failed(app: &mut AppEntry, now: Instant) {
+    app.artwork_attempted = true;
+    if app.artwork_failures < MAX_ARTWORK_RETRIES {
+        let delay_ms = 500 * (1_u64 << app.artwork_failures);
+        app.artwork_failures += 1;
+        app.artwork_retry_at = Some(now + Duration::from_millis(delay_ms));
+    } else {
+        app.artwork_retry_at = None;
+    }
+}
+
+fn artwork_succeeded(app: &mut AppEntry) {
+    app.artwork_attempted = true;
+    app.artwork_failures = 0;
+    app.artwork_retry_at = None;
+}
+
+fn reset_artwork_attempt(app: &mut AppEntry) {
+    app.artwork_attempted = false;
+    app.artwork_failures = 0;
+    app.artwork_retry_at = None;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ArtworkRequest {
+    Load(usize),
+    RetryAfter(Duration),
+    None,
+}
+
+fn next_artwork_request(apps: &[AppEntry], wanted: &[usize], now: Instant) -> ArtworkRequest {
+    let mut retry_after: Option<Duration> = None;
+    for &index in wanted {
+        let app = &apps[index];
+        if !app.artwork_attempted { return ArtworkRequest::Load(index); }
+        if let Some(at) = app.artwork_retry_at {
+            if at <= now { return ArtworkRequest::Load(index); }
+            let delay = at.duration_since(now);
+            retry_after = Some(retry_after.map_or(delay, |old| old.min(delay)));
+        }
+    }
+    retry_after.map_or(ArtworkRequest::None, ArtworkRequest::RetryAfter)
+}
 
 fn artwork_indices(apps: &[AppEntry], ui: &UiState, limit: usize) -> Vec<usize> {
     let visible: Vec<usize> = apps.iter().enumerate()
@@ -212,13 +267,14 @@ fn artwork_indices(apps: &[AppEntry], ui: &UiState, limit: usize) -> Vec<usize> 
     };
     let focused = if ui.row == 0 { ui.fav_col } else { ui.dock_col };
     if let Some(&index) = visible.get(focused) { add(index); }
-    for &index in visible.iter().take(8) { add(index); }
+    for &index in visible.iter().take(HOME_COLUMNS) { add(index); }
     for (pos, &index) in visible.iter().enumerate() {
-        let x = 72.0 - ui.dock_off + pos as f32 * 224.0;
-        if x + 240.0 >= 0.0 && x <= render::DESIGN_W { add(index); }
+        if pos < HOME_COLUMNS { continue; }
+        let y = render::GRID_TOP + ((pos - HOME_COLUMNS) / HOME_COLUMNS) as f32 * render::GRID_STEP - ui.dock_off;
+        if y + render::TILE_HEIGHT >= 0.0 && y <= render::DESIGN_H { add(index); }
     }
-    let start = ui.dock_col.saturating_sub(8);
-    let end = ui.dock_col.saturating_add(9).min(visible.len());
+    let start = ui.dock_col.saturating_sub(HOME_COLUMNS);
+    let end = ui.dock_col.saturating_add(HOME_COLUMNS + 1).min(visible.len());
     if start < end {
         for &index in &visible[start..end] { add(index); }
     }
@@ -233,7 +289,7 @@ fn evict_artwork(apps: &mut [AppEntry], wanted: &[usize]) -> Vec<u32> {
             if app.title_tex != 0 { removed.push(app.title_tex); }
             app.tex = 0;
             app.title_tex = 0;
-            app.artwork_attempted = false;
+            reset_artwork_attempt(app);
         }
     }
     removed
@@ -251,8 +307,8 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
 fn replace_apps(apps: &mut Vec<AppEntry>, ui: &mut UiState, infos: Vec<AppInfo>) -> Vec<u32> {
     let old_visible: Vec<&AppEntry> = apps.iter()
         .filter(|app| !ui.hidden.iter().any(|h| h == &app.package)).collect();
-    let fav = old_visible.get(ui.fav_col).map(|app| app.package.clone());
-    let dock = old_visible.get(ui.dock_col).map(|app| app.package.clone());
+    let focused_index = if ui.row == 0 { ui.fav_col } else { ui.dock_col };
+    let focused = old_visible.get(focused_index).map(|app| app.package.clone());
     let mut old: std::collections::HashMap<String, AppEntry> = std::mem::take(apps)
         .into_iter().map(|app| (app.package.clone(), app)).collect();
     let mut removed = Vec::new();
@@ -260,18 +316,18 @@ fn replace_apps(apps: &mut Vec<AppEntry>, ui: &mut UiState, infos: Vec<AppInfo>)
         let mut app = old.remove(&info.package).unwrap_or_else(|| AppEntry {
             package: info.package.clone(), label: String::new(), updated_at: 0, tex: 0,
             title_tex: 0, title_width: 0, title_height: 0,
-            width: 0, height: 0, artwork_attempted: false,
+            width: 0, height: 0, artwork_attempted: false, artwork_failures: 0, artwork_retry_at: None,
         });
         if app.updated_at != info.updated_at {
             if app.tex != 0 { removed.push(app.tex); }
             if app.title_tex != 0 { removed.push(app.title_tex); }
             app.tex = 0;
             app.title_tex = 0;
-            app.artwork_attempted = false;
+            reset_artwork_attempt(&mut app);
         } else if app.label != info.label {
             if app.title_tex != 0 { removed.push(app.title_tex); }
             app.title_tex = 0;
-            app.artwork_attempted = false;
+            reset_artwork_attempt(&mut app);
         }
         app.label = info.label;
         app.updated_at = info.updated_at;
@@ -279,11 +335,14 @@ fn replace_apps(apps: &mut Vec<AppEntry>, ui: &mut UiState, infos: Vec<AppInfo>)
     }
     let visible: Vec<&AppEntry> = apps.iter()
         .filter(|app| !ui.hidden.iter().any(|h| h == &app.package)).collect();
-    if let Some(index) = fav.as_ref().and_then(|pkg| visible.iter().take(8).position(|app| &app.package == pkg)) {
-        ui.fav_col = index;
-    }
-    if let Some(index) = dock.as_ref().and_then(|pkg| visible.iter().position(|app| &app.package == pkg)) {
-        ui.dock_col = index;
+    if let Some(index) = focused.as_ref().and_then(|pkg| visible.iter().position(|app| &app.package == pkg)) {
+        if index < HOME_COLUMNS {
+            ui.row = 0;
+            ui.fav_col = index;
+        } else {
+            ui.row = 1;
+            ui.dock_col = index;
+        }
     }
     clamp_cols(ui, visible.len());
     removed.extend(old.into_values().flat_map(|app| [app.tex, app.title_tex]).filter(|tex| *tex != 0));
@@ -318,11 +377,12 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
     for tex in evict_artwork(&mut apps, &wanted) {
         render::delete_texture(tex);
     }
-    let next = wanted.iter().find_map(|&i| {
-        let app = &apps[i];
-        if !app.artwork_attempted { Some(&app.package) } else { None }
-    });
-    next.and_then(|pkg| env.new_string(pkg).ok()).map_or(ptr::null_mut(), |s| s.into_raw())
+    let next = match next_artwork_request(&apps, &wanted, Instant::now()) {
+        ArtworkRequest::Load(index) => Some(apps[index].package.clone()),
+        ArtworkRequest::RetryAfter(delay) => Some(format!("__retry__:{}", delay.as_millis().max(1))),
+        ArtworkRequest::None => None,
+    };
+    next.and_then(|value| env.new_string(value).ok()).map_or(ptr::null_mut(), |s| s.into_raw())
 }
 
 #[no_mangle]
@@ -348,36 +408,52 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
     if !wanted.contains(&index) { return; }
     for tex in evict_artwork(&mut apps, &wanted) { render::delete_texture(tex); }
     let app = &mut apps[index];
-    app.artwork_attempted = true;
     let expected = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4));
-    if bytes.is_null() || width != 256 || height != 144 { return; }
-    if let Ok(rgba) = env.convert_byte_array(&bytes) {
-        if expected == Some(rgba.len()) {
-            if !render::ensure_gl() { return; }
-            render::delete_texture(app.tex);
-            render::delete_texture(app.title_tex);
-            app.title_tex = 0;
-            app.tex = render::upload_texture(&rgba, width, height);
-            if app.tex == 0 {
-                ARTWORK_LIMIT.fetch_min(16, Ordering::Relaxed);
-            }
-            app.width = width;
-            app.height = height;
-            if !title_bytes.is_null() && (1..=768).contains(&title_width) && title_height == 56 {
-                if let Ok(title_rgba) = env.convert_byte_array(&title_bytes) {
-                    let expected = (title_width as usize) * (title_height as usize) * 4;
-                    if title_rgba.len() == expected {
-                        app.title_tex = render::upload_texture(&title_rgba, title_width, title_height);
-                        if app.title_tex == 0 {
-                            ARTWORK_LIMIT.fetch_min(16, Ordering::Relaxed);
-                        }
-                        app.title_width = title_width;
-                        app.title_height = title_height;
-                    }
-                }
-            }
-        }
+    if bytes.is_null() || width != 256 || height != 144
+        || env.get_array_length(&bytes).ok().map(|n| n as usize) != expected {
+        artwork_failed(app, Instant::now());
+        return;
     }
+    let rgba = match env.convert_byte_array(&bytes) {
+        Ok(rgba) => rgba,
+        Err(_) => { artwork_failed(app, Instant::now()); return; }
+    };
+    if !render::ensure_gl() { artwork_failed(app, Instant::now()); return; }
+    render::delete_texture(app.tex);
+    render::delete_texture(app.title_tex);
+    app.title_tex = 0;
+    app.tex = render::upload_texture(&rgba, width, height);
+    if app.tex == 0 {
+        ARTWORK_LIMIT.fetch_min(16, Ordering::Relaxed);
+        artwork_failed(app, Instant::now());
+        return;
+    }
+    app.width = width;
+    app.height = height;
+    if !title_bytes.is_null() {
+        if !(1..=768).contains(&title_width) || title_height != 56 {
+            artwork_failed(app, Instant::now());
+            return;
+        }
+        let expected = (title_width as usize) * (title_height as usize) * 4;
+        if env.get_array_length(&title_bytes).ok().map(|n| n as usize) != Some(expected) {
+            artwork_failed(app, Instant::now());
+            return;
+        }
+        let title_rgba = match env.convert_byte_array(&title_bytes) {
+            Ok(rgba) => rgba,
+            Err(_) => { artwork_failed(app, Instant::now()); return; }
+        };
+        app.title_tex = render::upload_texture(&title_rgba, title_width, title_height);
+        if app.title_tex == 0 {
+            ARTWORK_LIMIT.fetch_min(16, Ordering::Relaxed);
+            artwork_failed(app, Instant::now());
+            return;
+        }
+        app.title_width = title_width;
+        app.title_height = title_height;
+    }
+    artwork_succeeded(app);
 }
 
 #[no_mangle]
@@ -391,7 +467,7 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         render::delete_texture(app.title_tex);
         app.tex = 0;
         app.title_tex = 0;
-        app.artwork_attempted = false;
+        reset_artwork_attempt(app);
     }
 }
 
@@ -410,7 +486,7 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         render::delete_texture(app.title_tex);
         app.tex = 0;
         app.title_tex = 0;
-        app.artwork_attempted = false;
+        reset_artwork_attempt(app);
     }
 }
 
@@ -457,7 +533,15 @@ fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<S
                 let idx = ui.control_idx;
                 let mut action = render::CONTROL_ACTIONS[idx].to_string();
                 match idx {
-                    4 => ui.hidden.clear(),
+                    4 => {
+                        let focused = focused_package(apps, ui);
+                        ui.hidden.clear();
+                        if let Some(index) = focused.as_ref().and_then(|pkg| apps.iter().position(|app| &app.package == pkg)) {
+                            if index < HOME_COLUMNS { ui.row = 0; ui.fav_col = index; }
+                            else { ui.row = 1; ui.dock_col = index; }
+                        }
+                        clamp_cols(ui, apps.len());
+                    }
                     6 => {
                         if let Some(pkg) = focused_package(apps, ui) {
                             if !ui.hidden.iter().any(|h| h == &pkg) {
@@ -483,7 +567,7 @@ fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<S
             }
             8 => {
                 ui.control_open = false;
-                ui.row = 1;
+                ui.row = 0;
                 ui.fav_col = 0;
                 ui.dock_col = 0;
             }
@@ -494,41 +578,47 @@ fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<S
             0 => {
                 if ui.row == 1 && count > 0 {
                     { let c = ui.dock_col; set_anim(ui, 1, c); }
-                    ui.fav_col = ui.dock_col.min(count.min(8) - 1);
-                    ui.row = 0;
+                    if ui.dock_col < HOME_COLUMNS * 2 {
+                        ui.fav_col = ui.dock_col - HOME_COLUMNS;
+                        ui.row = 0;
+                    } else {
+                        ui.dock_col -= HOME_COLUMNS;
+                    }
                 }
             }
             1 => {
-                if ui.row == 0 && count > 0 {
+                if ui.row == 0 && count > HOME_COLUMNS {
                     { let c = ui.fav_col; set_anim(ui, 0, c); }
-                    ui.dock_col = ui.fav_col;
+                    ui.dock_col = (HOME_COLUMNS + ui.fav_col).min(count - 1);
                     ui.row = 1;
+                } else if ui.row == 1 && ui.dock_col / HOME_COLUMNS < (count - 1) / HOME_COLUMNS {
+                    let old = ui.dock_col;
+                    ui.dock_col = (ui.dock_col + HOME_COLUMNS).min(count - 1);
+                    set_anim(ui, 1, old);
                 }
             }
             2 => {
                 if count > 0 {
-                    if ui.row == 0 {
+                    if ui.row == 0 && ui.fav_col > 0 {
                         let old = ui.fav_col;
-                        let n = count.min(8);
-                        ui.fav_col = (ui.fav_col + n - 1) % n;
+                        ui.fav_col -= 1;
                         set_anim(ui, 0, old);
-                    } else {
+                    } else if ui.row == 1 && ui.dock_col % HOME_COLUMNS > 0 {
                         let old = ui.dock_col;
-                        ui.dock_col = (ui.dock_col + count - 1) % count;
+                        ui.dock_col -= 1;
                         set_anim(ui, 1, old);
                     }
                 }
             }
             3 => {
                 if count > 0 {
-                    if ui.row == 0 {
+                    if ui.row == 0 && ui.fav_col + 1 < count.min(HOME_COLUMNS) {
                         let old = ui.fav_col;
-                        let n = count.min(8);
-                        ui.fav_col = (ui.fav_col + 1) % n;
+                        ui.fav_col += 1;
                         set_anim(ui, 0, old);
-                    } else {
+                    } else if ui.row == 1 && ui.dock_col + 1 < count && (ui.dock_col + 1) % HOME_COLUMNS != 0 {
                         let old = ui.dock_col;
-                        ui.dock_col = (ui.dock_col + 1) % count;
+                        ui.dock_col += 1;
                         set_anim(ui, 1, old);
                     }
                 }
@@ -546,7 +636,7 @@ fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<S
             }
             8 => {
                 { let (r, c) = if ui.row == 0 { (0, ui.fav_col) } else { (1, ui.dock_col) }; set_anim(ui, r, c); }
-                ui.row = 1;
+                ui.row = 0;
                 ui.fav_col = 0;
                 ui.dock_col = 0;
             }
@@ -630,7 +720,7 @@ mod tests {
     use super::*;
 
     fn app(package: &str) -> AppEntry {
-        AppEntry { package: package.into(), label: package.into(), updated_at: 0, tex: 0, title_tex: 0, title_width: 0, title_height: 0, width: 0, height: 0, artwork_attempted: false }
+        AppEntry { package: package.into(), label: package.into(), updated_at: 0, tex: 0, title_tex: 0, title_width: 0, title_height: 0, width: 0, height: 0, artwork_attempted: false, artwork_failures: 0, artwork_retry_at: None }
     }
 
     #[test]
@@ -651,12 +741,12 @@ mod tests {
         let apps = vec![app("one"), app("two"), app("three")];
         let mut ui = UiState::default();
         ui.hidden.push("two".into());
-        handle_dpad(&apps, &mut ui, 2);
+        handle_dpad(&apps, &mut ui, 3);
         assert_eq!(handle_dpad(&apps, &mut ui, 4).as_deref(), Some("three"));
         handle_dpad(&apps, &mut ui, 6);
         ui.control_idx = 6;
         assert_eq!(handle_dpad(&apps, &mut ui, 4).as_deref(), Some("__hide__:three"));
-        assert_eq!(ui.dock_col, 0);
+        assert_eq!(ui.fav_col, 0);
         assert_eq!(focused_package(&apps, &ui).as_deref(), Some("one"));
     }
 
@@ -676,25 +766,61 @@ mod tests {
         apps[1].artwork_attempted = true;
         apps[2].tex = 99;
         let mut ui = UiState::default();
-        ui.dock_col = 1;
+        ui.fav_col = 1;
         let infos = ["aardvark", "alpha", "bravo"].into_iter().map(|name| AppInfo {
             package: name.into(), label: name.into(), updated_at: 0,
         }).collect();
         assert_eq!(replace_apps(&mut apps, &mut ui, infos), vec![99]);
         assert_eq!(focused_package(&apps, &ui).as_deref(), Some("bravo"));
-        assert_eq!(apps[ui.dock_col].tex, 42);
-        assert!(apps[ui.dock_col].artwork_attempted);
+        assert_eq!(apps[ui.fav_col].tex, 42);
+        assert!(apps[ui.fav_col].artwork_attempted);
     }
 
     #[test]
-    fn switching_shelves_keeps_the_same_app_when_it_is_in_favorites() {
-        let apps = vec![app("alpha"), app("bravo"), app("charlie")];
+    fn grid_navigation_stops_at_edges_and_handles_incomplete_rows() {
+        let apps: Vec<AppEntry> = (0..14).map(|i| app(&format!("app{i}"))).collect();
         let mut ui = UiState::default();
-        ui.dock_col = 2;
-        handle_dpad(&apps, &mut ui, 0);
-        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("charlie"));
+        handle_dpad(&apps, &mut ui, 2);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app0"));
+        for _ in 0..5 { handle_dpad(&apps, &mut ui, 3); }
+        handle_dpad(&apps, &mut ui, 3);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app5"));
         handle_dpad(&apps, &mut ui, 1);
-        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("charlie"));
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app11"));
+        handle_dpad(&apps, &mut ui, 3);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app11"));
+        handle_dpad(&apps, &mut ui, 1);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app13"));
+        handle_dpad(&apps, &mut ui, 0);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app7"));
+        handle_dpad(&apps, &mut ui, 0);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app1"));
+    }
+
+    #[test]
+    fn refresh_preserves_focus_when_an_app_moves_between_grid_and_top_row() {
+        let mut apps: Vec<AppEntry> = (0..8).map(|i| app(&format!("app{i}"))).collect();
+        let mut ui = UiState::default();
+        handle_dpad(&apps, &mut ui, 1);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app6"));
+        let infos = (1..8).map(|i| AppInfo { package: format!("app{i}"), label: format!("app{i}"), updated_at: 0 }).collect();
+        replace_apps(&mut apps, &mut ui, infos);
+        assert_eq!(ui.row, 0);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app6"));
+    }
+
+    #[test]
+    fn restoring_hidden_apps_keeps_focus_on_the_same_package() {
+        let apps: Vec<AppEntry> = (0..9).map(|i| app(&format!("app{i}"))).collect();
+        let mut ui = UiState::default();
+        ui.hidden.push("app0".into());
+        for _ in 0..5 { handle_dpad(&apps, &mut ui, 3); }
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app6"));
+        handle_dpad(&apps, &mut ui, 6);
+        ui.control_idx = 4;
+        assert_eq!(handle_dpad(&apps, &mut ui, 4).as_deref(), Some("__show_all__"));
+        assert_eq!(ui.row, 1);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app6"));
     }
 
     #[test]
@@ -743,8 +869,9 @@ mod tests {
         }
         apps[0].title_tex = 101;
         let mut ui = UiState::default();
+        ui.row = 1;
         ui.dock_col = 70;
-        ui.dock_off = 70.0 * 224.0 - 560.0;
+        ui.dock_off = 260.0 + ((70 - HOME_COLUMNS) / HOME_COLUMNS) as f32 * render::GRID_STEP;
         ui.hidden.push("app0".into());
         let wanted = artwork_indices(&apps, &ui, 16);
         assert!(wanted.len() <= 16);
@@ -763,6 +890,24 @@ mod tests {
         apps[0].artwork_attempted = true;
         assert!(evict_artwork(&mut apps, &[1]).is_empty());
         assert!(!apps[0].artwork_attempted);
+    }
+
+    #[test]
+    fn artwork_retries_are_delayed_bounded_and_reset_after_success() {
+        let mut apps = vec![app("one"), app("two")];
+        let now = Instant::now();
+        artwork_failed(&mut apps[0], now);
+        assert_eq!(next_artwork_request(&apps, &[0, 1], now), ArtworkRequest::Load(1));
+        assert_eq!(next_artwork_request(&apps, &[0], now), ArtworkRequest::RetryAfter(Duration::from_millis(500)));
+        let second = now + Duration::from_millis(500);
+        assert_eq!(next_artwork_request(&apps, &[0], second), ArtworkRequest::Load(0));
+        artwork_failed(&mut apps[0], second);
+        assert_eq!(next_artwork_request(&apps, &[0], second), ArtworkRequest::RetryAfter(Duration::from_millis(1000)));
+        artwork_failed(&mut apps[0], second + Duration::from_millis(1000));
+        assert_eq!(next_artwork_request(&apps, &[0], second + Duration::from_secs(10)), ArtworkRequest::None);
+        artwork_succeeded(&mut apps[0]);
+        assert_eq!(apps[0].artwork_failures, 0);
+        assert_eq!(apps[0].artwork_retry_at, None);
     }
 
     #[cfg(not(target_os = "android"))]

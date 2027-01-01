@@ -1,5 +1,5 @@
 use crate::font;
-use crate::{AppEntry, UiState};
+use crate::{AppEntry, UiState, HOME_COLUMNS};
 use std::ffi::CString;
 use std::mem;
 use std::os::raw::{c_char, c_void};
@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 
 pub const DESIGN_W: f32 = 1920.0;
 pub const DESIGN_H: f32 = 1080.0;
+pub const GRID_TOP: f32 = 1052.0;
+pub const GRID_STEP: f32 = 228.0;
+pub const TILE_HEIGHT: f32 = 151.0;
 pub const CONTROL_ACTIONS: [&str; 8] = [
     "__power__", "__wifi__", "__dnd__", "__audio__", "__show_all__", "__firefox__", "__hide__", "__settings__",
 ];
@@ -365,9 +368,9 @@ fn ease_out(t: f32) -> f32 {
 
 fn target_for_row(row: usize) -> f32 {
     match row {
-        0 => 1.14,
+        0 => 1.20,
         2 => 1.07,
-        _ => 1.20,
+        _ => 1.14,
     }
 }
 
@@ -390,8 +393,7 @@ fn scale_for(ui: &UiState, row: usize, pos: usize, focused: bool) -> f32 {
 fn draw_card(batch: &mut Batch, tex: u32, cx: f32, cy: f32, w: f32, h: f32, radius: f32, scale: f32) {
     let sw = w * scale;
     let sh = h * scale;
-    let lift = (scale - 1.0) * 90.0;
-    let y = cy - sh * 0.5 - lift;
+    let y = cy - sh * 0.5;
     let x = cx - sw * 0.5;
     // soft shadow: three expanding dark layers
     for i in 1..=3 {
@@ -417,7 +419,7 @@ fn focused_global(ui: &UiState, visible: &[usize]) -> Option<usize> {
         return None;
     }
     if ui.row == 0 {
-        let favs = &visible[..visible.len().min(8)];
+        let favs = &visible[..visible.len().min(HOME_COLUMNS)];
         favs.get(ui.fav_col).copied().or_else(|| visible.first().copied())
     } else {
         visible.get(ui.dock_col).copied().or_else(|| visible.first().copied())
@@ -471,16 +473,14 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
         } else {
             solid(&mut batch, 0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, rgba(11.0, 14.0, 22.0, 1.0));
         }
-        draw_app_label(&mut batch, &apps[fi], 90.0, 118.0, 6.0, rgba(255.0, 255.0, 255.0, 0.96), 0);
-        draw_text(&mut batch, 92.0, 190.0, 2.0, rgba(235.0, 238.0, 245.0, 0.72), 0, "SELECT TO OPEN - MENU CONTROL CENTER");
     } else {
         solid(&mut batch, 0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, rgba(11.0, 14.0, 22.0, 1.0));
     }
 
     // Top-right clock pill
     let clock_text = if clock.is_empty() { "9:41 AM" } else { clock };
-    let pill_w = (font::text_width(clock_text, 3.0) + 56.0).max(250.0);
-    let pill_x = DESIGN_W - 64.0 - pill_w;
+    let pill_w = (font::text_width(clock_text, 3.0) + 36.0).max(176.0);
+    let pill_x = DESIGN_W - 56.0 - pill_w;
     solid(&mut batch, pill_x - 1.5, 47.0, pill_w + 3.0, 67.0, 34.0, rgba(255.0, 255.0, 255.0, 0.16));
     solid(&mut batch, pill_x, 48.0, pill_w, 64.0, 32.0, rgba(16.0, 18.0, 24.0, 0.55));
     draw_text(&mut batch, pill_x + pill_w * 0.5, 68.0, 3.0, rgba(255.0, 255.0, 255.0, 0.95), 1, clock_text);
@@ -490,53 +490,36 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
         draw_text(&mut batch, DESIGN_W * 0.5, 545.0, 2.0, rgba(220.0, 225.0, 235.0, 0.65), 1, "PRESS MENU FOR SETTINGS");
     }
 
-    // Favorites shelf row
-    let favs: Vec<usize> = visible.iter().copied().take(8).collect();
-    if !favs.is_empty() {
-        draw_text(&mut batch, 90.0, 618.0, 2.0, rgba(230.0, 234.0, 242.0, 0.78), 0, "FAVORITES");
-        let step = 296.0f32;
-        let view_w_f = 1740.0f32;
-        let total = favs.len() as f32 * step;
-        let max_off = (total - view_w_f).max(0.0);
-        let target_off = ((ui.fav_col as f32) * step - 420.0).clamp(0.0, max_off);
-        ui.fav_off += (target_off - ui.fav_off) * scroll_step;
-        if (target_off - ui.fav_off).abs() < 0.2 { ui.fav_off = target_off; } else { animating = true; }
-        for (pos, &gi) in favs.iter().enumerate() {
-            let x = 90.0 - ui.fav_off + pos as f32 * step;
-            if x + 300.0 < 0.0 || x > DESIGN_W {
-                continue;
-            }
-            let is_f = ui.row == 0 && pos == ui.fav_col;
-            let s = scale_for(ui, 0, pos, is_f);
-            draw_card(&mut batch, apps[gi].tex, x + 140.0, 726.0, 280.0, 158.0, 28.0, s);
-            if is_f {
-                draw_app_label(&mut batch, &apps[gi], x + 140.0, 826.0, 2.0, rgba(255.0, 255.0, 255.0, 0.92), 1);
-            }
-        }
-    }
-
-    // Dock (frosted bar + large tiles)
-    solid(&mut batch, 46.0, 874.0, 1828.0, 166.0, 38.0, rgba(255.0, 255.0, 255.0, 0.14));
-    solid(&mut batch, 48.0, 876.0, 1824.0, 164.0, 36.0, rgba(17.0, 19.0, 25.0, 0.66));
+    // The top row and subsequent grid share the same vertical scroll position.
+    let target_off = if ui.row == 1 {
+        260.0 + ((ui.dock_col - HOME_COLUMNS) / HOME_COLUMNS) as f32 * GRID_STEP
+    } else { 0.0 };
+    ui.dock_off += (target_off - ui.dock_off) * scroll_step;
+    if (target_off - ui.dock_off).abs() < 0.2 { ui.dock_off = target_off; } else { animating = true; }
+    let offset = ui.dock_off;
     if !visible.is_empty() {
-        let step = 224.0f32;
-        let view_w_d = 1780.0f32;
-        let total = visible.len() as f32 * step;
-        let max_off = (total - view_w_d).max(0.0);
-        let target_off = ((ui.dock_col as f32) * step - 560.0).clamp(0.0, max_off);
-        ui.dock_off += (target_off - ui.dock_off) * scroll_step;
-        if (target_off - ui.dock_off).abs() < 0.2 { ui.dock_off = target_off; } else { animating = true; }
-        for (pos, &gi) in visible.iter().enumerate() {
-            let x = 72.0 - ui.dock_off + pos as f32 * step;
-            if x + 240.0 < 0.0 || x > DESIGN_W {
-                continue;
+        solid(&mut batch, 40.0, 784.0 - offset, 1828.0, 228.0, 51.0, rgba(255.0, 255.0, 255.0, 0.14));
+        solid(&mut batch, 42.0, 786.0 - offset, 1824.0, 224.0, 49.0, rgba(17.0, 19.0, 25.0, 0.42));
+        // Draw the selected tile last so its expanded focus state stays above its neighbours.
+        for selected in [false, true] {
+            for (pos, &gi) in visible.iter().enumerate() {
+                let (row, col, cy) = if pos < HOME_COLUMNS {
+                    (0, pos, 897.0 - offset)
+                } else {
+                    let grid_pos = pos - HOME_COLUMNS;
+                    (1, grid_pos % HOME_COLUMNS, GRID_TOP + (grid_pos / HOME_COLUMNS) as f32 * GRID_STEP + TILE_HEIGHT * 0.5 - offset)
+                };
+                if cy + 120.0 < 0.0 || cy - 120.0 > DESIGN_H { continue; }
+                let is_f = if row == 0 { ui.row == 0 && pos == ui.fav_col } else { ui.row == 1 && pos == ui.dock_col };
+                if is_f != selected { continue; }
+                let cx = 214.0 + col as f32 * 297.0;
+                draw_card(&mut batch, apps[gi].tex, cx, cy, 250.0, TILE_HEIGHT, 27.0, scale_for(ui, row, pos, is_f));
+                if is_f && row == 1 {
+                    draw_app_label(&mut batch, &apps[gi], cx, cy + 100.0, 2.0, rgba(255.0, 255.0, 255.0, 0.92), 1);
+                }
             }
-            let is_f = ui.row == 1 && pos == ui.dock_col;
-            let s = scale_for(ui, 1, pos, is_f);
-            draw_card(&mut batch, apps[gi].tex, x + 102.0, 958.0, 204.0, 108.0, 22.0, s);
         }
     }
-    draw_text(&mut batch, DESIGN_W * 0.5, 1050.0, 1.5, rgba(220.0, 225.0, 235.0, 0.55), 1, "MENU CONTROL CENTER   SELECT OPEN   BACK EXIT");
 
     // Control Center panel (slides from right, ref image 1)
     if ui.panel_t > 0.001 {

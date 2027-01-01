@@ -63,7 +63,9 @@ object AppQuery {
             render(packageName, banner ?: icon, banner != null, label)
         } catch (e: Exception) {
             Log.w("FireTvLauncher", "Unable to load artwork for $packageName", e)
-            render(packageName, null, false, label)
+            // A load failure may be temporary. A genuinely missing drawable is
+            // rendered as a placeholder by render(), but failures are retried.
+            null
         }
     }
 

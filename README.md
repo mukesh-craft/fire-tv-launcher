@@ -10,19 +10,41 @@ An Android TV launcher with an Apple TV-inspired interface. Kotlin discovers ins
 
 ## Launcher preview
 
-![Mockup of the Fire TV launcher with an artwork backdrop, favorites shelf, app dock, and highlighted Cinema tile](docs/launcher-preview.svg)
+<!-- coderabbit-ai-generated:v1 -->
 
-This SVG mockup is drawn in code. The names and artwork are illustrative. On the device, the shelves show installed apps, and the focused app supplies the backdrop.
+<!-- coderabbit-ai-generated-section:v1:133e930e8b1ef67a8daec2abe6f798eee2a2d238c3765a3684c85283839e6c34 -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:bea10b6eac09fc0c80d0f3b9710e7c2aff2de50a1451fb344f627e363adc8927 -->
+
+![Mockup of the Fire TV launcher with an artwork backdrop, six-app dock, and highlighted Cinema tile](docs/launcher-preview.svg)
+
+This SVG mockup is drawn in code. Names and artwork are illustrative. On the device, the dock and grid show installed apps, and the focused app supplies the backdrop.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 
 <!-- /coderabbit-ai-generated:v1 -->
 
 ## Features
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:63fdc83bb12faafef074f1297f2e4afe67b9106c2a66d821bb0a1b941b211006 -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b2eb07dea723cbe69589cf4fc5c46aa7614414f6e302ce2e33da06e80b56f263 -->
+
 - Browse and launch installed Android TV and Android apps with a remote.
-- A favorites shelf showing the first eight visible apps, plus a dock of all visible apps.
+- A six-app top row and a scrollable grid of the remaining visible apps.
 - Hide the focused app and restore hidden apps from Control Center. Hidden apps are remembered across restarts.
 - Control Center shortcuts for Wi-Fi, Do Not Disturb, audio and device settings, a browser, and power off. Available actions depend on the device.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Requirements
 
@@ -42,7 +64,13 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/25.2.9519653"
 ./build_apk.sh
 ```
 
-The debug APK is generated at `build/outputs/apk/debug/fire-tv-launcher-debug.apk`. The build script currently prints a different filename; check that directory for the generated APK. The repository uses a system Gradle installation and does not include a Gradle wrapper.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0f57d4247a8d55c0dde6aff74de9f7a4d93c76dd13d37de55df63d1fa5ca7043 -->
+
+The debug APK is generated at `build/outputs/apk/debug/fire-tv-launcher-debug.apk`. The repository uses a system Gradle installation and does not include a Gradle wrapper.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Install
 
@@ -57,10 +85,16 @@ Open **Fire TV Launcher** from the device's apps list. The app declares itself a
 
 ## Remote controls
 
-- **Directional pad:** move between apps and shelves. In Control Center, use up and down to select an action.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3a03fba94ac818689e40477f44560e083d7cfa0ee1ccec9a1c7ad3bb90192cf3 -->
+
+- **Directional pad:** move between apps in the dock and grid. In Control Center, use up and down to select an action.
 - **Select:** open the focused app or activate a Control Center action.
 - **Menu**, **Settings**, or **Search:** open or close Control Center.
 - **Back:** close Control Center, or move the launcher to the background.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 To hide an app, focus it, open Control Center, and choose **Hide Focused App**. Choose **Show Hidden Apps** to restore all hidden apps.
 
