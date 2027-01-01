@@ -3,7 +3,11 @@ package com.example.firetvlauncher
 import android.app.Activity
 import android.app.NotificationManager
 import android.content.ComponentName
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Bundle
@@ -14,11 +18,20 @@ import android.provider.Settings
 import android.view.KeyEvent
 import android.util.Log
 import android.widget.Toast
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
 import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -31,19 +44,118 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private external fun nativeSetApps(apps: List<AppInfo>)
     private external fun nativeOnResize(width: Int, height: Int)
     private external fun nativeOnDpad(direction: Int, pressed: Boolean): String?
-    private external fun nativeRenderFrame()
+    private external fun nativeRenderFrame(): Int
     private external fun nativeSetClock(value: String)
     private external fun nativeOnSurfaceCreated()
     private external fun nativeSetHidden(value: String)
     private external fun nativeSetDnd(enabled: Boolean)
+    private external fun nativeNextArtwork(): String?
+    private external fun nativeSetArtwork(
+        packageName: String, bytes: ByteArray?, width: Int, height: Int,
+        titleBytes: ByteArray?, titleWidth: Int, titleHeight: Int
+    )
+    private external fun nativeClearArtwork()
+    private external fun nativeInvalidateArtwork(packageName: String)
+    private external fun nativeSetArtworkLimit(limit: Int)
 
     private lateinit var glView: GLSurfaceView
     private val handler = Handler(Looper.getMainLooper())
     private val appLoader = Executors.newSingleThreadExecutor()
     private val appSnapshot = AtomicReference<List<AppInfo>?>(null)
-    // Accessed only by the GL thread. The snapshot retains pixels for context recovery.
+    private data class ArtworkResult(val packageName: String, val label: String, val updatedAt: Long, val artwork: AppArtwork?, val generation: Int)
+    private val pendingArtwork = AtomicReference<ArtworkResult?>(null)
+    private val artworkLoading = AtomicBoolean(false)
+    private val invalidateArtwork = AtomicBoolean(false)
+    private val invalidatedPackages = ConcurrentLinkedQueue<String>()
+    private val artworkGeneration = AtomicInteger(0)
+    private val fallbackActive = AtomicBoolean(false)
+    private var fallbackList: ListView? = null
+    @Volatile private var destroyed = false
+    private var receiverRegistered = false
+    // Accessed only by the GL thread. App metadata does not contain image pixels.
     private var renderedApps: List<AppInfo>? = null
     private val preferences by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
+
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            artworkGeneration.incrementAndGet()
+            val packageName = intent.data?.schemeSpecificPart
+            if (packageName.isNullOrEmpty()) invalidateArtwork.set(true)
+            else invalidatedPackages.add(packageName)
+            refreshApps()
+        }
+    }
+
+    private fun refreshApps() {
+        appLoader.execute {
+            try {
+                appSnapshot.set(AppQuery.getApps(applicationContext))
+            } catch (e: Exception) {
+                Log.e("FireTvLauncher", "Unable to load apps", e)
+            } finally {
+                if (!destroyed) {
+                    if (fallbackActive.get()) runOnUiThread { showFallback() }
+                    else glView.requestRender()
+                }
+            }
+        }
+    }
+
+    private fun showFallback() {
+        if (destroyed || isFinishing) return
+        val hidden = preferences.getStringSet("hidden", emptySet()).orEmpty()
+        val apps = appSnapshot.get().orEmpty().filterNot { it.packageName in hidden }
+        val list = fallbackList ?: ListView(this).also {
+            fallbackList = it
+            val layout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@GLSurfaceViewActivity).apply {
+                    text = "Graphics unavailable. Select an app to open it."
+                    textSize = 20f
+                    setPadding(24, 24, 24, 16)
+                })
+                addView(Button(this@GLSurfaceViewActivity).apply {
+                    text = "Show hidden apps"
+                    setOnClickListener {
+                        preferences.edit().remove("hidden").apply()
+                        syncHiddenApps()
+                        showFallback()
+                    }
+                })
+                addView(it, LinearLayout.LayoutParams(-1, 0, 1f))
+            }
+            setContentView(layout)
+        }
+        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, apps.map { it.label })
+        list.setOnItemClickListener { _, _, position, _ -> launchPackage(apps[position].packageName) }
+        list.requestFocus()
+    }
+
+    private fun loadArtwork(packageName: String) {
+        val generation = artworkGeneration.get()
+        val app = appSnapshot.get()?.firstOrNull { it.packageName == packageName }
+        val label = app?.label ?: packageName
+        val updatedAt = app?.updatedAt ?: 0L
+        try {
+            appLoader.execute {
+                val artwork = try {
+                    AppQuery.getArtwork(applicationContext, packageName, label)
+                } catch (e: OutOfMemoryError) {
+                    Log.e("FireTvLauncher", "Not enough memory for app artwork", e)
+                    null
+                } catch (e: Exception) {
+                    Log.w("FireTvLauncher", "Unable to load app artwork", e)
+                    null
+                }
+                if (!destroyed) {
+                    pendingArtwork.set(ArtworkResult(packageName, label, updatedAt, artwork, generation))
+                    glView.requestRender()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            artworkLoading.set(false)
+        }
+    }
 
     private fun syncHiddenApps() {
         nativeSetHidden(JSONArray(preferences.getStringSet("hidden", emptySet()).orEmpty().toList()).toString())
@@ -63,6 +175,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             try {
                 val fmt = SimpleDateFormat("h:mm a", Locale.US)
                 nativeSetClock(fmt.format(Date()).uppercase(Locale.US))
+                glView.requestRender()
             } catch (ignored: Exception) {
             }
             handler.postDelayed(this, 20000)
@@ -75,11 +188,12 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         glView = GLSurfaceView(this)
         glView.setEGLContextClientVersion(2)
         glView.setRenderer(this)
-        glView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        glView.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         glView.isFocusable = true
         glView.isFocusableInTouchMode = true
         setContentView(glView)
         glView.requestFocus()
+        glView.requestRender()
         try {
             nativeSetClock(SimpleDateFormat("h:mm a", Locale.US).format(Date()).uppercase(Locale.US))
         } catch (ignored: Exception) {
@@ -94,10 +208,14 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             nativeOnDpad(8, true)
         } catch (ignored: Exception) {
         }
-        glView.requestFocus()
+        if (fallbackActive.get()) fallbackList?.requestFocus() else {
+            glView.requestFocus()
+            glView.requestRender()
+        }
     }
 
     override fun onDestroy() {
+        destroyed = true
         handler.removeCallbacks(clockTick)
         appLoader.shutdownNow()
         super.onDestroy()
@@ -106,19 +224,37 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     override fun onResume() {
         super.onResume()
         glView.onResume()
+        nativeSetArtworkLimit(32)
         syncDnd()
-        appLoader.execute {
-            try {
-                appSnapshot.set(AppQuery.getApps(applicationContext))
-            } catch (e: Exception) {
-                Log.e("FireTvLauncher", "Unable to load apps", e)
-            }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
         }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(packageReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(packageReceiver, filter)
+        receiverRegistered = true
+        refreshApps()
+        glView.requestRender()
     }
 
     override fun onPause() {
+        if (receiverRegistered) {
+            unregisterReceiver(packageReceiver)
+            receiverRegistered = false
+        }
         glView.onPause()
         super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            nativeSetArtworkLimit(16)
+            if (::glView.isInitialized) glView.requestRender()
+        }
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -132,17 +268,43 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         val apps = appSnapshot.get()
-        if (apps != null && apps !== renderedApps) {
+        if (apps != null && apps != renderedApps) {
             nativeSetApps(apps)
             renderedApps = apps
         }
-        nativeRenderFrame()
+        if (invalidateArtwork.getAndSet(false)) {
+            nativeClearArtwork()
+            invalidatedPackages.clear()
+        } else {
+            while (true) nativeInvalidateArtwork(invalidatedPackages.poll() ?: break)
+        }
+        pendingArtwork.getAndSet(null)?.let { result ->
+            val art = result.artwork
+            val currentApp = appSnapshot.get()?.firstOrNull { it.packageName == result.packageName }
+            if (currentApp != null && result.generation == artworkGeneration.get() && result.label == currentApp.label && result.updatedAt == currentApp.updatedAt) {
+                nativeSetArtwork(
+                    result.packageName, art?.rgbaBytes, art?.width ?: 0, art?.height ?: 0,
+                    art?.titleBytes, art?.titleWidth ?: 0, art?.titleHeight ?: 0
+                )
+            }
+            artworkLoading.set(false)
+        }
+        val frame = nativeRenderFrame()
+        if (frame < 0) {
+            if (fallbackActive.compareAndSet(false, true)) runOnUiThread { showFallback() }
+            return
+        }
+        val packageName = nativeNextArtwork()
+        if (packageName != null && artworkLoading.compareAndSet(false, true)) {
+            loadArtwork(packageName)
+        }
+        if (frame > 0) glView.requestRender()
     }
 
     private fun launchPackage(pkg: String) {
         val pm = packageManager
-        val intent = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg)
-        if (intent != null) {
+        val intents = listOfNotNull(pm.getLeanbackLaunchIntentForPackage(pkg), pm.getLaunchIntentForPackage(pkg))
+        for (intent in intents.distinctBy { it.component }) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 startActivity(intent)
@@ -255,8 +417,10 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             KeyEvent.KEYCODE_HOME -> 8
             else -> return super.onKeyDown(keyCode, event)
         }
+        if (event.repeatCount > 0 && direction !in 0..3) return true
         val result = nativeOnDpad(direction, true)
         handleResult(result)
+        glView.requestRender()
         return true
     }
 }

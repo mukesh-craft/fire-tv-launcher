@@ -2,7 +2,20 @@
 
 # Fire TV Launcher
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:1ac30c763e0ec3877846bfc2926a700920ecf193e5745a75dac5703dd85f7bcc -->
+
 An Android TV launcher with an Apple TV-inspired interface. Kotlin discovers installed apps and handles device actions; Rust renders the interface with OpenGL ES 2.0.
+
+## Launcher preview
+
+![Mockup of the Fire TV launcher with an artwork backdrop, favorites shelf, app dock, and highlighted Cinema tile](docs/launcher-preview.svg)
+
+This SVG mockup is drawn in code. The names and artwork are illustrative. On the device, the shelves show installed apps, and the focused app supplies the backdrop.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Features
 
@@ -53,7 +66,19 @@ To hide an app, focus it, open Control Center, and choose **Hide Focused App**. 
 
 Do Not Disturb requires Android 6.0 or later and notification policy access. Power off and system settings shortcuts may be unavailable on some devices.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:cc8c3854d470ef0c62fedaaa11a933ea796b8459d2a95c4b342a0beca1371e3e -->
+
+## Performance on Fire TV
+
+App artwork loads near the visible shelves and uses a bounded cache. The launcher redraws on demand for remote input, visible updates, and animations. Rust runs as a native library inside the Android app sandbox. Fire OS still schedules CPU time, manages memory, and handles display and remote input.
+
+To check performance on a 1 GB Fire TV, compare memory at idle, after holding a direction on the remote, and after returning from a video app. With ADB connected, use `adb shell dumpsys meminfo com.example.firetvlauncher` for memory snapshots. Real-device testing is needed to measure frame pacing and remote response.
+
 ## Project layout
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - `android/src/` — Android activity, app discovery, and accessibility service.
 - `src/` — Rust JNI bridge, UI state, font, and OpenGL renderer.

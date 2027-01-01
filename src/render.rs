@@ -5,6 +5,7 @@ use std::mem;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::sync::Mutex;
+use std::time::Instant;
 #[cfg(target_os = "android")]
 use std::sync::OnceLock;
 
@@ -101,6 +102,9 @@ fn compile_shader(kind: u32, src: &str) -> u32 {
 
 fn make_texture(rgba: &[u8], w: i32, h: i32) -> u32 {
     unsafe {
+        for _ in 0..8 {
+            if gl::GetError() == gl::NO_ERROR { break; }
+        }
         let mut tex: u32 = 0;
         gl::GenTextures(1, &mut tex);
         gl::BindTexture(gl::TEXTURE_2D, tex);
@@ -109,6 +113,10 @@ fn make_texture(rgba: &[u8], w: i32, h: i32) -> u32 {
         gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as i32);
         gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as i32);
         gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA as i32, w, h, 0, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr().cast::<c_void>());
+        if gl::GetError() != gl::NO_ERROR {
+            gl::DeleteTextures(1, &tex);
+            return 0;
+        }
         tex
     }
 }
@@ -128,11 +136,31 @@ pub fn delete_texture(tex: u32) {
     }
 }
 
-fn ensure_gl_locked(slot: &mut Option<GlState>) {
+fn ensure_gl_locked(slot: &mut Option<GlState>) -> bool {
     if slot.is_some() {
-        return;
+        return true;
     }
     load_gl();
+    if !(gl::CreateShader::is_loaded() && gl::ShaderSource::is_loaded()
+        && gl::CompileShader::is_loaded() && gl::GetShaderiv::is_loaded()
+        && gl::GetShaderInfoLog::is_loaded() && gl::DeleteShader::is_loaded()
+        && gl::CreateProgram::is_loaded() && gl::AttachShader::is_loaded()
+        && gl::BindAttribLocation::is_loaded() && gl::LinkProgram::is_loaded()
+        && gl::GetProgramiv::is_loaded() && gl::GetProgramInfoLog::is_loaded()
+        && gl::DeleteProgram::is_loaded() && gl::GenBuffers::is_loaded()
+        && gl::DeleteBuffers::is_loaded() && gl::GetUniformLocation::is_loaded()
+        && gl::GenTextures::is_loaded() && gl::BindTexture::is_loaded()
+        && gl::TexParameteri::is_loaded() && gl::TexImage2D::is_loaded()
+        && gl::DeleteTextures::is_loaded() && gl::GetError::is_loaded()
+        && gl::Enable::is_loaded() && gl::BlendFunc::is_loaded() && gl::Disable::is_loaded()
+        && gl::Viewport::is_loaded() && gl::ClearColor::is_loaded() && gl::Clear::is_loaded()
+        && gl::UseProgram::is_loaded() && gl::Uniform2f::is_loaded()
+        && gl::BindBuffer::is_loaded() && gl::BufferData::is_loaded()
+        && gl::EnableVertexAttribArray::is_loaded() && gl::VertexAttribPointer::is_loaded()
+        && gl::DrawArrays::is_loaded()) {
+        eprintln!("OpenGL ES functions are unavailable");
+        return false;
+    }
     const VS: &str = "
         attribute vec2 a_pos;
         attribute vec2 a_uv;
@@ -210,7 +238,17 @@ fn ensure_gl_locked(slot: &mut Option<GlState>) {
     unsafe {
         let vs = compile_shader(gl::VERTEX_SHADER, VS);
         let fs = compile_shader(gl::FRAGMENT_SHADER, FS);
+        if vs == 0 || fs == 0 {
+            if vs != 0 { gl::DeleteShader(vs); }
+            if fs != 0 { gl::DeleteShader(fs); }
+            return false;
+        }
         let program = gl::CreateProgram();
+        if program == 0 {
+            gl::DeleteShader(vs);
+            gl::DeleteShader(fs);
+            return false;
+        }
         gl::AttachShader(program, vs);
         gl::AttachShader(program, fs);
         gl::BindAttribLocation(program, 0, c"a_pos".as_ptr());
@@ -222,19 +260,38 @@ fn ensure_gl_locked(slot: &mut Option<GlState>) {
         gl::LinkProgram(program);
         gl::DeleteShader(vs);
         gl::DeleteShader(fs);
+        let mut linked = 0;
+        gl::GetProgramiv(program, gl::LINK_STATUS, &mut linked);
+        if linked == 0 {
+            let mut len = 0;
+            gl::GetProgramiv(program, gl::INFO_LOG_LENGTH, &mut len);
+            let mut log = vec![0u8; len.max(1) as usize];
+            gl::GetProgramInfoLog(program, len, ptr::null_mut(), log.as_mut_ptr().cast::<c_char>());
+            eprintln!("program link error: {}", String::from_utf8_lossy(&log));
+            gl::DeleteProgram(program);
+            return false;
+        }
         let mut vbo: u32 = 0;
         gl::GenBuffers(1, &mut vbo);
         let u_vp = gl::GetUniformLocation(program, c"u_viewport".as_ptr());
         let (font_px, fw, fh) = font::font_atlas();
         let font_tex = make_texture(&font_px, fw as i32, fh as i32);
         let dummy_tex = make_texture(&[255u8, 255, 255, 255], 1, 1);
+        if vbo == 0 || font_tex == 0 || dummy_tex == 0 {
+            if vbo != 0 { gl::DeleteBuffers(1, &vbo); }
+            delete_texture(font_tex);
+            delete_texture(dummy_tex);
+            gl::DeleteProgram(program);
+            return false;
+        }
         *slot = Some(GlState { program, vbo, font_tex, dummy_tex, u_viewport: u_vp });
     }
+    true
 }
 
-pub fn ensure_gl() {
+pub fn ensure_gl() -> bool {
     let mut slot = GLSTATE.lock().unwrap();
-    ensure_gl_locked(&mut slot);
+    ensure_gl_locked(&mut slot)
 }
 
 type Batch = Vec<(u32, Vec<Vert>)>;
@@ -290,6 +347,17 @@ fn draw_text(batch: &mut Batch, x: f32, y: f32, scale: f32, color: [f32; 4], ali
     }
 }
 
+fn draw_app_label(batch: &mut Batch, app: &AppEntry, x: f32, y: f32, scale: f32, color: [f32; 4], align: u8) {
+    if app.title_tex == 0 || app.title_width <= 0 || app.title_height <= 0 {
+        draw_text(batch, x, y, scale, color, align, &app.label.to_uppercase());
+        return;
+    }
+    let h = 8.0 * scale;
+    let w = h * app.title_width as f32 / app.title_height as f32;
+    let left = match align { 1 => x - w * 0.5, 2 => x - w, _ => x };
+    push_quad(batch, app.title_tex, left, y, w, h, [0.0, 0.0, 1.0, 1.0], 0.0, 0.0, color);
+}
+
 fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
@@ -333,7 +401,11 @@ fn draw_card(batch: &mut Batch, tex: u32, cx: f32, cy: f32, w: f32, h: f32, radi
     // bright rim
     let rim_a = if scale > 1.01 { 0.55 } else { 0.18 };
     solid(batch, x - 2.0, y - 2.0, sw + 4.0, sh + 4.0, radius + 2.0, rgba(255.0, 255.0, 255.0, rim_a));
-    push_quad(batch, tex, x, y, sw, sh, [0.0, 0.0, 1.0, 1.0], radius, 0.0, [1.0, 1.0, 1.0, 1.0]);
+    if tex == 0 {
+        solid(batch, x, y, sw, sh, radius, rgba(30.0, 35.0, 48.0, 1.0));
+    } else {
+        push_quad(batch, tex, x, y, sw, sh, [0.0, 0.0, 1.0, 1.0], radius, 0.0, [1.0, 1.0, 1.0, 1.0]);
+    }
 }
 
 fn visible_indices(apps: &[AppEntry], hidden: &[String]) -> Vec<usize> {
@@ -352,12 +424,12 @@ fn focused_global(ui: &UiState, visible: &[usize]) -> Option<usize> {
     }
 }
 
-pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h: i32, clock: &str) {
+pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h: i32, clock: &str) -> Option<bool> {
     if view_w <= 0 || view_h <= 0 {
-        return;
+        return Some(false);
     }
     let mut slot = GLSTATE.lock().unwrap();
-    ensure_gl_locked(&mut slot);
+    if !ensure_gl_locked(&mut slot) { return None; }
     let st = slot.as_ref().unwrap();
     unsafe {
         gl::Enable(gl::BLEND);
@@ -373,15 +445,24 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
     let visible = visible_indices(apps, &ui.hidden);
     let focused = focused_global(ui, &visible);
 
+    let now = Instant::now();
+    let elapsed = ui.last_frame.map(|last| now.duration_since(last).as_secs_f32()).unwrap_or(1.0 / 60.0);
+    ui.last_frame = Some(now);
+    let frame_seconds = if elapsed > 0.25 { 1.0 / 60.0 } else { elapsed.clamp(1.0 / 240.0, 0.1) };
+    let panel_step = 1.0 - (1.0f32 - 0.18).powf(frame_seconds * 60.0);
+    let scroll_step = 1.0 - (1.0f32 - 0.16).powf(frame_seconds * 60.0);
+
     // Panel animation
     let panel_target = if ui.control_open { 1.0f32 } else { 0.0f32 };
-    ui.panel_t += (panel_target - ui.panel_t) * 0.18;
+    ui.panel_t += (panel_target - ui.panel_t) * panel_step;
     if (panel_target - ui.panel_t).abs() < 0.005 {
         ui.panel_t = panel_target;
     }
     if ui.panel_t < 0.001 && !ui.control_open {
         ui.panel_t = 0.0;
     }
+    let mut animating = ui.panel_t != panel_target || ui.anim_started
+        .is_some_and(|started| started.elapsed().as_secs_f32() < 0.18);
 
     if let Some(fi) = focused {
         let tex = apps[fi].tex;
@@ -390,8 +471,7 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
         } else {
             solid(&mut batch, 0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, rgba(11.0, 14.0, 22.0, 1.0));
         }
-        let label = apps[fi].label.to_uppercase();
-        draw_text(&mut batch, 90.0, 118.0, 6.0, rgba(255.0, 255.0, 255.0, 0.96), 0, &label);
+        draw_app_label(&mut batch, &apps[fi], 90.0, 118.0, 6.0, rgba(255.0, 255.0, 255.0, 0.96), 0);
         draw_text(&mut batch, 92.0, 190.0, 2.0, rgba(235.0, 238.0, 245.0, 0.72), 0, "SELECT TO OPEN - MENU CONTROL CENTER");
     } else {
         solid(&mut batch, 0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, rgba(11.0, 14.0, 22.0, 1.0));
@@ -419,7 +499,8 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
         let total = favs.len() as f32 * step;
         let max_off = (total - view_w_f).max(0.0);
         let target_off = ((ui.fav_col as f32) * step - 420.0).clamp(0.0, max_off);
-        ui.fav_off += (target_off - ui.fav_off) * 0.16;
+        ui.fav_off += (target_off - ui.fav_off) * scroll_step;
+        if (target_off - ui.fav_off).abs() < 0.2 { ui.fav_off = target_off; } else { animating = true; }
         for (pos, &gi) in favs.iter().enumerate() {
             let x = 90.0 - ui.fav_off + pos as f32 * step;
             if x + 300.0 < 0.0 || x > DESIGN_W {
@@ -429,8 +510,7 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
             let s = scale_for(ui, 0, pos, is_f);
             draw_card(&mut batch, apps[gi].tex, x + 140.0, 726.0, 280.0, 158.0, 28.0, s);
             if is_f {
-                let lb = apps[gi].label.to_uppercase();
-                draw_text(&mut batch, x + 140.0, 826.0, 2.0, rgba(255.0, 255.0, 255.0, 0.92), 1, &lb);
+                draw_app_label(&mut batch, &apps[gi], x + 140.0, 826.0, 2.0, rgba(255.0, 255.0, 255.0, 0.92), 1);
             }
         }
     }
@@ -444,7 +524,8 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
         let total = visible.len() as f32 * step;
         let max_off = (total - view_w_d).max(0.0);
         let target_off = ((ui.dock_col as f32) * step - 560.0).clamp(0.0, max_off);
-        ui.dock_off += (target_off - ui.dock_off) * 0.16;
+        ui.dock_off += (target_off - ui.dock_off) * scroll_step;
+        if (target_off - ui.dock_off).abs() < 0.2 { ui.dock_off = target_off; } else { animating = true; }
         for (pos, &gi) in visible.iter().enumerate() {
             let x = 72.0 - ui.dock_off + pos as f32 * step;
             if x + 240.0 < 0.0 || x > DESIGN_W {
@@ -529,4 +610,5 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
         }
         gl::BindBuffer(gl::ARRAY_BUFFER, 0);
     }
+    Some(animating)
 }

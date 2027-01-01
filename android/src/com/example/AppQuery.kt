@@ -6,14 +6,18 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.text.TextPaint
+import android.text.TextUtils
+import android.util.Log
+import kotlin.math.ceil
 
-class AppInfo(
-    val packageName: String,
-    val label: String,
-    val rgbaBytes: ByteArray,
-    val width: Int,
-    val height: Int
+// App lists contain only metadata. Artwork is loaded separately for visible apps.
+data class AppInfo(val packageName: String, val label: String, val updatedAt: Long)
+data class AppArtwork(
+    val packageName: String, val rgbaBytes: ByteArray, val width: Int, val height: Int,
+    val titleBytes: ByteArray?, val titleWidth: Int, val titleHeight: Int
 )
 
 object AppQuery {
@@ -25,57 +29,47 @@ object AppQuery {
         for (category in categories) {
             val intent = Intent(Intent.ACTION_MAIN).addCategory(category)
             for (info in pm.queryIntentActivities(intent, 0)) {
-                val pkg = info.activityInfo.packageName
-                if (pkg == context.packageName) continue
-                if (!seen.add(pkg)) continue
-                val ai = info.activityInfo.applicationInfo ?: continue
-                if (!ai.enabled) continue
-                val label = info.loadLabel(pm)?.toString() ?: pkg
-                val banner = try { pm.getApplicationBanner(ai) } catch (e: Exception) { null }
-                val icon = try { info.loadIcon(pm) } catch (e: Exception) { null }
-                val (rgba, w, h) = render(icon, banner)
-                result.add(AppInfo(pkg, label, rgba, w, h))
+                try {
+                    val pkg = info.activityInfo.packageName
+                    if (pkg == context.packageName || pkg in seen) continue
+                    val ai = info.activityInfo.applicationInfo ?: continue
+                    if (!ai.enabled) continue
+                    val label = info.loadLabel(pm)?.toString() ?: pkg
+                    val updatedAt = try { pm.getPackageInfo(pkg, 0).lastUpdateTime } catch (_: Exception) { 0L }
+                    result.add(AppInfo(pkg, label, updatedAt))
+                    seen.add(pkg)
+                } catch (e: RuntimeException) {
+                    Log.w("FireTvLauncher", "Skipping an unavailable app", e)
+                }
             }
         }
         return result.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }
 
-    private fun drawableBitmap(drawable: Drawable?): Bitmap? {
-        if (drawable == null || drawable.intrinsicWidth <= 0 || drawable.intrinsicHeight <= 0) return null
-        val bitmap = Bitmap.createBitmap(drawable.intrinsicWidth, drawable.intrinsicHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, bitmap.width, bitmap.height)
-        drawable.draw(canvas)
-        return bitmap
+    fun getArtwork(context: Context, packageName: String, label: String): AppArtwork? {
+        val pm = context.packageManager
+        return try {
+            val activity = pm.getLeanbackLaunchIntentForPackage(packageName)?.component
+            val banner = try {
+                if (activity == null) null else pm.getActivityBanner(activity)
+            } catch (_: Exception) { null } ?: try {
+                pm.getApplicationBanner(packageName)
+            } catch (_: Exception) { null }
+            val icon = if (banner == null) try {
+                if (activity == null) pm.getApplicationIcon(packageName) else pm.getActivityIcon(activity)
+            } catch (_: Exception) {
+                pm.getApplicationIcon(packageName)
+            } else null
+            render(packageName, banner ?: icon, banner != null, label)
+        } catch (e: Exception) {
+            Log.w("FireTvLauncher", "Unable to load artwork for $packageName", e)
+            render(packageName, null, false, label)
+        }
     }
 
-    private fun render(icon: Drawable?, banner: Drawable?): Triple<ByteArray, Int, Int> {
-        val width = 256
-        val height = 144
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val paint = Paint().apply { color = Color.parseColor("#161B26") }
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-        val source = drawableBitmap(banner ?: icon)
-        if (source != null) {
-            if (banner != null) {
-                val scaled = Bitmap.createScaledBitmap(source, width, height, true)
-                canvas.drawBitmap(scaled, 0f, 0f, null)
-                if (scaled !== source) scaled.recycle()
-            } else {
-                val scale = minOf(width.toFloat() / source.width, height.toFloat() / source.height)
-                val w = (source.width * scale).toInt().coerceAtLeast(1)
-                val h = (source.height * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(source, w, h, true)
-                canvas.drawBitmap(scaled, ((width - w) / 2).toFloat(), ((height - h) / 2).toFloat(), null)
-                if (scaled !== source) scaled.recycle()
-            }
-            source.recycle()
-        }
-        // getPixels supplies color integers in a documented ARGB representation.
-        // Convert explicitly so the OpenGL texture always receives RGBA bytes.
-        val pixels = IntArray(width * height)
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+    private fun rgba(bitmap: Bitmap): ByteArray {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         val rgba = ByteArray(pixels.size * 4)
         for (i in pixels.indices) {
             val color = pixels[i]
@@ -84,7 +78,55 @@ object AppQuery {
             rgba[i * 4 + 2] = color.toByte()
             rgba[i * 4 + 3] = (color ushr 24).toByte()
         }
-        bitmap.recycle()
-        return Triple(rgba, width, height)
+        return rgba
+    }
+
+    private fun title(label: String): Triple<ByteArray?, Int, Int> {
+        val supportedPunctuation = " :.,-/' +()%?#&=\""
+        if (label.length <= 35 && label.all {
+                it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it in supportedPunctuation
+            }) return Triple(null, 0, 0)
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 40f
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        }
+        val text = TextUtils.ellipsize(label, paint, 760f, TextUtils.TruncateAt.END).toString()
+        val width = (ceil(paint.measureText(text)).toInt() + 8).coerceIn(1, 768)
+        val height = 56
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val baseline = (height - paint.fontMetrics.ascent - paint.fontMetrics.descent) / 2f
+            Canvas(bitmap).drawText(text, 4f, baseline, paint)
+            return Triple(rgba(bitmap), width, height)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun render(packageName: String, drawable: Drawable?, isBanner: Boolean, label: String): AppArtwork {
+        val width = 256
+        val height = 144
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), Paint().apply { color = Color.rgb(22, 27, 38) })
+            if (drawable != null) {
+                val sourceWidth = drawable.intrinsicWidth.coerceAtLeast(1)
+                val sourceHeight = drawable.intrinsicHeight.coerceAtLeast(1)
+                val scale = minOf(width.toFloat() / sourceWidth, height.toFloat() / sourceHeight)
+                val drawWidth = if (isBanner) width else (sourceWidth * scale).toInt().coerceAtLeast(1)
+                val drawHeight = if (isBanner) height else (sourceHeight * scale).toInt().coerceAtLeast(1)
+                val left = (width - drawWidth) / 2
+                val top = (height - drawHeight) / 2
+                drawable.setBounds(left, top, left + drawWidth, top + drawHeight)
+                drawable.draw(canvas)
+            }
+            val iconPixels = rgba(bitmap)
+            val (titlePixels, titleWidth, titleHeight) = title(label)
+            return AppArtwork(packageName, iconPixels, width, height, titlePixels, titleWidth, titleHeight)
+        } finally {
+            bitmap.recycle()
+        }
     }
 }

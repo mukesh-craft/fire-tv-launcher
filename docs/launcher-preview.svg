@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-labelledby="title description">
+  <title id="title">Fire TV Launcher home screen mockup</title>
+  <desc id="description">A landscape TV launcher with an artwork backdrop, a featured app and clock at the top, a row of favorites, and an app dock. A bright border around Cinema marks the remote focus.</desc>
+  <metadata>coderabbit-ai-generated:v1</metadata>
+  <defs>
+    <linearGradient id="backdrop" x2="1" y2="1">
+      <stop stop-color="#24254d"/>
+      <stop offset=".55" stop-color="#30224c"/>
+      <stop offset="1" stop-color="#121520"/>
+    </linearGradient>
+    <linearGradient id="fade" x2="0" y2="1">
+      <stop stop-color="#0b0e16" stop-opacity="0"/>
+      <stop offset="1" stop-color="#0b0e16"/>
+    </linearGradient>
+    <linearGradient id="cinema" x2="1" y2="1">
+      <stop stop-color="#6b4eae"/>
+      <stop offset="1" stop-color="#302754"/>
+    </linearGradient>
+    <clipPath id="screen"><rect width="960" height="540" rx="22"/></clipPath>
+  </defs>
+  <g clip-path="url(#screen)" font-family="system-ui, sans-serif" fill="#f4f5ff">
+    <rect width="960" height="540" fill="url(#backdrop)"/>
+    <circle cx="746" cy="100" r="55" fill="#dcb5ff" opacity=".61"/>
+    <path d="M300 414 574 228 639 270 737 170 952 343 960 540H0Z" fill="#5a4679"/>
+    <path d="M218 428 500 326 575 359 798 248 960 371V540H0Z" fill="#322951"/>
+    <path d="M0 459 278 354 416 395 694 326 960 432V540H0Z" fill="#21233c"/>
+    <rect width="960" height="540" fill="url(#fade)"/>
+    <text x="45" y="82" font-size="30" font-weight="700" letter-spacing="2">CINEMA</text>
+    <text x="46" y="107" font-size="10" letter-spacing="1.4" fill="#d5cfe9">SELECT TO OPEN · MENU FOR CONTROL CENTER</text>
+    <rect x="803" y="24" width="125" height="32" rx="16" fill="#171924" stroke="#746982"/>
+    <text x="865.5" y="44" text-anchor="middle" font-size="13" font-weight="600">9:41 AM</text>
+
+    <text x="45" y="311" font-size="11" font-weight="650" letter-spacing="2" fill="#e2dced">FAVORITES</text>
+    <g text-anchor="middle" font-size="16" font-weight="650" stroke="#ffffff" stroke-opacity=".16">
+      <rect x="45" y="323" width="140" height="79" rx="14" fill="url(#cinema)"/>
+      <rect x="193" y="323" width="140" height="79" rx="14" fill="#225357"/>
+      <rect x="341" y="323" width="140" height="79" rx="14" fill="#343c75"/>
+      <rect x="489" y="323" width="140" height="79" rx="14" fill="#722f47"/>
+      <rect x="637" y="323" width="140" height="79" rx="14" fill="#254765"/>
+      <rect x="785" y="323" width="140" height="79" rx="14" fill="#524532"/>
+      <g stroke="none">
+        <text x="115" y="369">Cinema</text><text x="263" y="369">Music</text>
+        <text x="411" y="369">Photos</text><text x="559" y="369">Live TV</text>
+        <text x="707" y="369">Library</text><text x="855" y="369">Radio</text>
+      </g>
+    </g>
+
+    <rect x="23" y="437" width="914" height="83" rx="19" fill="#1c1e2a" stroke="#494955"/>
+    <g text-anchor="middle" font-size="12" font-weight="650" stroke="#ffffff" stroke-opacity=".16">
+      <rect x="148" y="452" width="102" height="54" rx="11" fill="#225357"/>
+      <rect x="260" y="452" width="102" height="54" rx="11" fill="#343c75"/>
+      <rect x="372" y="452" width="102" height="54" rx="11" fill="#722f47"/>
+      <rect x="484" y="452" width="102" height="54" rx="11" fill="#254765"/>
+      <rect x="596" y="452" width="102" height="54" rx="11" fill="#524532"/>
+      <rect x="708" y="452" width="102" height="54" rx="11" fill="#44405c"/>
+      <rect x="820" y="452" width="102" height="54" rx="11" fill="#354254"/>
+      <g stroke="none">
+        <text x="199" y="483">Music</text><text x="311" y="483">Photos</text>
+        <text x="423" y="483">Live TV</text><text x="535" y="483">Library</text>
+        <text x="647" y="483">Radio</text><text x="759" y="483">Browser</text>
+        <text x="871" y="483">Settings</text>
+      </g>
+    </g>
+    <rect x="25" y="437" width="123" height="65" rx="13" fill="#080910" opacity=".65" transform="translate(0 6)"/>
+    <rect x="25" y="437" width="123" height="65" rx="13" fill="url(#cinema)" stroke="#eee8ff" stroke-width="2"/>
+    <text x="86.5" y="475" text-anchor="middle" font-size="15" font-weight="700">Cinema</text>
+    <text x="480" y="531" text-anchor="middle" fill="#b9b8c5" font-size="9" letter-spacing="1.15">MENU CONTROL CENTER · SELECT OPEN · BACK EXIT</text>
+  </g>
+</svg>
