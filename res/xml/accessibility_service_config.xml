@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service
+    android:name=".HomeService"
+    android:canRequestFilterKeyEvents="true"
+    android:canRetrieveWindowContent="false"
+    android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+    android:process=":service" />

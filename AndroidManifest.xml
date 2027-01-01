@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.firetvlauncher">
+    <uses-feature android:name="android.hardware.remote.control" android:required="false" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <application
+        android:allowBackup="false"
+        android:label="Fire TV Launcher"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        <activity
+            android:name=".GLSurfaceViewActivity"
+            android:exported="true"
+            android:screenOrientation="landscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".HomeService"
+            android:exported="false"
+            android:process=":service">
+            <intent-filter>
+                <action android:name="android.view.accessibility.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.accessibility.AccessibilityService"
+                android:value="true" />
+            <meta-data
+                android:name="accessibilityEventTypes"
+                android:value="typeWindowStateChanged|typeViewFocused" />
+            <meta-data
+                android:name="accessibilityFeedback"
+                android:value="feedbackGeneric" />
+            <meta-data
+                android:name="accessibilityFlags"
+                android:value="flagReportViewIds" />
+        </service>
+    </application>
+</manifest>
