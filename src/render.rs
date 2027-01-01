@@ -757,19 +757,22 @@ fn draw_card(
 
 pub(crate) fn visible_tiles(len: usize, offset: f32) -> std::ops::Range<usize> {
     let rows = len.div_ceil(HOME_COLUMNS);
-    let mut first = rows;
-    let mut end = 0;
-    for row in 0..rows {
-        let center = row_center(row) - offset;
-        if center + 120.0 < 0.0 {
-            continue;
+    // Row centers are ordered; find the intersecting window without
+    // visiting every earlier row when the grid is scrolled.
+    let boundary = |before: &dyn Fn(f32) -> bool| {
+        let (mut lo, mut hi) = (0, rows);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if before(row_center(mid) - offset) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
         }
-        if center - 120.0 > DESIGN_H {
-            break;
-        }
-        first = first.min(row);
-        end = row + 1;
-    }
+        lo
+    };
+    let first = boundary(&|center| center + 120.0 < 0.0);
+    let end = boundary(&|center| center - 120.0 <= DESIGN_H);
     if first >= end {
         0..0
     } else {
@@ -1244,6 +1247,23 @@ pub fn render_frame_gl(view_w: i32, view_h: i32) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visible_window_matches_tile_bounds_throughout_scroll() {
+        for len in [0, 1, 6, 7, 100, 4096] {
+            for offset in [
+                -1400.0, 0.0, 260.0, 1017.0, 1017.01, 1600.0, 130_000.0, 200_000.0,
+            ] {
+                let expected: Vec<_> = (0..len)
+                    .filter(|pos| {
+                        let y = row_center(pos / HOME_COLUMNS) - offset;
+                        y + 120.0 >= 0.0 && y - 120.0 <= DESIGN_H
+                    })
+                    .collect();
+                assert_eq!(visible_tiles(len, offset).collect::<Vec<_>>(), expected);
+            }
+        }
+    }
+
     #[test]
     fn panel_settles_without_idle_redraw() {
         let mut batch = Batch::default();

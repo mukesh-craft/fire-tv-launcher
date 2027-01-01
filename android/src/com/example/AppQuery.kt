@@ -15,7 +15,10 @@ import kotlin.math.ceil
 import java.nio.ByteBuffer
 
 // App lists contain only metadata. Artwork is loaded separately for visible apps.
-data class AppInfo(val packageName: String, val label: String, val updatedAt: Long)
+data class AppInfo(
+    val packageName: String, val label: String, val updatedAt: Long,
+    val activityName: String? = null, val leanback: Boolean = false
+)
 data class AppArtwork(
     val rgba: ByteBuffer, val width: Int, val height: Int,
     val title: ByteBuffer?, val titleWidth: Int, val titleHeight: Int
@@ -23,8 +26,10 @@ data class AppArtwork(
 
 // One staging pair for the dedicated worker. The GL thread finishes
 // reading it before it permits the next artwork request.
-internal class ArtworkStaging {
-    val icon: ByteBuffer = ByteBuffer.allocateDirect(256 * 144 * 4)
+internal class ArtworkStaging(compact: Boolean) {
+    val width = if (compact) 192 else 256
+    val height = if (compact) 108 else 144
+    val icon: ByteBuffer = ByteBuffer.allocateDirect(width * height * 4)
     val title: ByteBuffer = ByteBuffer.allocateDirect(768 * 56)
     val strip = IntArray(768 * 8)
 }
@@ -70,7 +75,7 @@ object AppQuery {
                     if (!ai.enabled) continue
                     val label = info.loadLabel(pm)?.toString() ?: pkg
                     val updatedAt = try { pm.getPackageInfo(pkg, 0).lastUpdateTime } catch (_: Exception) { 0L }
-                    result.add(AppInfo(pkg, label, updatedAt))
+                    result.add(AppInfo(pkg, label, updatedAt, info.activityInfo.name, category == Intent.CATEGORY_LEANBACK_LAUNCHER))
                     seen.add(pkg)
                 } catch (e: RuntimeException) {
                     Log.w("FireTvLauncher", "Skipping an unavailable app", e)
@@ -80,17 +85,21 @@ object AppQuery {
         return result.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }
 
-    internal fun getArtwork(context: Context, packageName: String, label: String, compact: Boolean, staging: ArtworkStaging): AppArtwork? {
+    internal fun getArtwork(context: Context, app: AppInfo, staging: ArtworkStaging): AppArtwork? {
+        val packageName = app.packageName
+        val label = app.label
         val pm = context.packageManager
         return try {
             CustomArtwork.read(context, packageName)?.let { custom ->
                 try {
-                    return render(android.graphics.drawable.BitmapDrawable(context.resources, custom), true, label, compact, staging)
+                    return render(android.graphics.drawable.BitmapDrawable(context.resources, custom), true, label, staging)
                 } finally {
                     custom.recycle()
                 }
             }
-            val activity = pm.getLeanbackLaunchIntentForPackage(packageName)?.component
+            val activity = app.activityName?.takeIf { app.leanback }?.let {
+                android.content.ComponentName(packageName, it)
+            }
             val banner = try {
                 if (activity == null) null else pm.getActivityBanner(activity)
             } catch (_: Exception) { null } ?: try {
@@ -101,7 +110,7 @@ object AppQuery {
             } catch (_: Exception) {
                 pm.getApplicationIcon(packageName)
             } else null
-            render(banner ?: icon, banner != null, label, compact, staging)
+            render(banner ?: icon, banner != null, label, staging)
         } catch (e: Exception) {
             Log.w("FireTvLauncher", "Unable to load artwork for $packageName", e)
             // A load failure may be temporary. A genuinely missing drawable is
@@ -146,13 +155,13 @@ object AppQuery {
         }
     }
 
-    private fun render(drawable: Drawable?, isBanner: Boolean, label: String, compact: Boolean, staging: ArtworkStaging): AppArtwork {
-        val width = if (compact) 192 else 256
-        val height = if (compact) 108 else 144
+    private fun render(drawable: Drawable?, isBanner: Boolean, label: String, staging: ArtworkStaging): AppArtwork {
+        val width = staging.width
+        val height = staging.height
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), Paint().apply { color = Color.rgb(22, 27, 38) })
+            canvas.drawColor(Color.rgb(22, 27, 38))
             if (drawable != null) {
                 val sourceWidth = drawable.intrinsicWidth.coerceAtLeast(1)
                 val sourceHeight = drawable.intrinsicHeight.coerceAtLeast(1)
@@ -165,10 +174,12 @@ object AppQuery {
                 drawable.draw(canvas)
             }
             rgba(bitmap, staging.strip, staging.icon)
-            val (title, titleWidth, titleHeight) = title(label, staging)
-            return AppArtwork(staging.icon.slice(), width, height, title, titleWidth, titleHeight)
         } finally {
             bitmap.recycle()
         }
+        // Only the pixels in the staging buffer are needed to upload the icon.
+        // Release its temporary bitmap before allocating the title bitmap.
+        val (title, titleWidth, titleHeight) = title(label, staging)
+        return AppArtwork(staging.icon.slice(), width, height, title, titleWidth, titleHeight)
     }
 }

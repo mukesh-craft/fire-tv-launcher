@@ -197,12 +197,6 @@ fn java_list_to_vec(env: &mut JNIEnv, list: &JObject) -> BoundaryResult<Vec<AppI
     Ok(apps)
 }
 
-fn visible_count(apps: &[AppEntry], hidden: &[String]) -> usize {
-    apps.iter()
-        .filter(|a| !hidden.iter().any(|h| h == &a.package))
-        .count()
-}
-
 const HOME_COLUMNS: usize = 6;
 
 fn clamp_cols(ui: &mut UiState, count: usize) {
@@ -232,9 +226,9 @@ fn set_anim(ui: &mut UiState, from_row: usize, from_idx: usize) {
 
 fn focused_package(apps: &[AppEntry], ui: &UiState) -> Option<String> {
     let index = if ui.row == 0 { ui.fav_col } else { ui.dock_col };
-    apps.iter()
-        .filter(|app| !ui.hidden.contains(&app.package))
-        .nth(index)
+    ui.visible
+        .get(index)
+        .and_then(|&i| apps.get(i))
         .map(|app| app.package.clone())
 }
 
@@ -251,8 +245,14 @@ fn rebuild_visible(apps: &[AppEntry], ui: &mut UiState) {
 fn replace_hidden(apps: &[AppEntry], ui: &mut UiState, hidden: Vec<String>) {
     let focused = focused_package(apps, ui);
     ui.hidden = hidden;
-    let mut visible = apps.iter().filter(|app| !ui.hidden.contains(&app.package));
-    if let Some(index) = focused.and_then(|pkg| visible.position(|app| app.package == pkg)) {
+    refresh_visibility(apps, ui, focused.as_deref());
+}
+
+fn refresh_visibility(apps: &[AppEntry], ui: &mut UiState, focused: Option<&str>) {
+    rebuild_visible(apps, ui);
+    if let Some(index) =
+        focused.and_then(|pkg| ui.visible.iter().position(|&i| apps[i].package == pkg))
+    {
         if index < HOME_COLUMNS {
             ui.row = 0;
             ui.fav_col = index;
@@ -261,7 +261,6 @@ fn replace_hidden(apps: &[AppEntry], ui: &mut UiState, hidden: Vec<String>) {
             ui.dock_col = index;
         }
     }
-    rebuild_visible(apps, ui);
     clamp_cols(ui, ui.visible.len());
 }
 
@@ -281,12 +280,12 @@ fn jni_string(env: &JNIEnv, value: Option<String>) -> BoundaryResult<jstring> {
     }
 }
 
-fn clear_artwork(app: &mut AppEntry) {
-    render::delete_texture(app.tex);
-    render::delete_texture(app.title_tex);
+fn detach_artwork(app: &mut AppEntry) -> [u32; 2] {
+    let names = [app.tex, app.title_tex];
     app.tex = 0;
     app.title_tex = 0;
     reset_artwork_attempt(app);
+    names
 }
 
 #[no_mangle]
@@ -487,16 +486,9 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
 }
 
 fn replace_apps(apps: &mut Vec<AppEntry>, ui: &mut UiState, infos: Vec<AppInfo>) -> Vec<u32> {
-    let old_visible: Vec<&AppEntry> = apps
-        .iter()
-        .filter(|app| !ui.hidden.iter().any(|h| h == &app.package))
-        .collect();
-    let focused_index = if ui.row == 0 { ui.fav_col } else { ui.dock_col };
-    let focused = old_visible
-        .get(focused_index)
-        .map(|app| app.package.clone());
-    let mut old: std::collections::HashMap<String, AppEntry> = std::mem::take(apps)
-        .into_iter()
+    let focused = focused_package(apps, ui);
+    let mut old: std::collections::HashMap<String, AppEntry> = apps
+        .drain(..)
         .map(|app| (app.package.clone(), app))
         .collect();
     let mut removed = Vec::new();
@@ -538,24 +530,7 @@ fn replace_apps(apps: &mut Vec<AppEntry>, ui: &mut UiState, infos: Vec<AppInfo>)
         app.updated_at = info.updated_at;
         apps.push(app);
     }
-    let visible: Vec<&AppEntry> = apps
-        .iter()
-        .filter(|app| !ui.hidden.iter().any(|h| h == &app.package))
-        .collect();
-    if let Some(index) = focused
-        .as_ref()
-        .and_then(|pkg| visible.iter().position(|app| &app.package == pkg))
-    {
-        if index < HOME_COLUMNS {
-            ui.row = 0;
-            ui.fav_col = index;
-        } else {
-            ui.row = 1;
-            ui.dock_col = index;
-        }
-    }
-    rebuild_visible(apps, ui);
-    clamp_cols(ui, ui.visible.len());
+    refresh_visibility(apps, ui, focused.as_deref());
     removed.extend(
         old.into_values()
             .flat_map(|app| [app.tex, app.title_tex])
@@ -799,9 +774,15 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
     _this: JObject,
 ) {
     jni_entry(env, "nativeClearArtwork", (), |_| {
-        let mut apps = APPS.lock().map_err(|_| "app state unavailable")?;
-        for app in apps.iter_mut() {
-            clear_artwork(app);
+        let names: Vec<_> = APPS
+            .lock()
+            .map_err(|_| "app state unavailable")?
+            .iter_mut()
+            .flat_map(detach_artwork)
+            .filter(|&id| id != 0)
+            .collect();
+        for id in names {
+            render::delete_texture(id);
         }
         Ok(())
     })
@@ -817,9 +798,14 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         if !valid_package(&package) {
             return Err("invalid package name".into());
         }
-        let mut apps = APPS.lock().map_err(|_| "app state unavailable")?;
-        if let Some(app) = apps.iter_mut().find(|app| app.package == package) {
-            clear_artwork(app);
+        let names = APPS
+            .lock()
+            .map_err(|_| "app state unavailable")?
+            .iter_mut()
+            .find(|app| app.package == package)
+            .map(detach_artwork);
+        for id in names.into_iter().flatten() {
+            render::delete_texture(id);
         }
         Ok(())
     })
@@ -861,7 +847,7 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
 }
 fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<String> {
     let mut result: Option<String> = None;
-    let count = visible_count(apps, &ui.hidden);
+    let count = ui.visible.len();
     clamp_cols(ui, count);
 
     if ui.control_open {
@@ -1023,7 +1009,13 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         let result = {
             let apps = APPS.lock().map_err(|_| "app state unavailable")?;
             let mut ui = UI.lock().map_err(|_| "UI state unavailable")?;
-            handle_dpad(&apps, &mut ui, direction)
+            let previous = (ui.row, ui.fav_col, ui.dock_col, ui.control_idx);
+            let result = handle_dpad(&apps, &mut ui, direction);
+            if direction <= 3 && previous == (ui.row, ui.fav_col, ui.dock_col, ui.control_idx) {
+                // No action and no movement: Kotlin can skip requesting a frame.
+                return Ok(ptr::null_mut());
+            }
+            result.or_else(|| (direction <= 3).then(String::new))
         };
         jni_string(env, result)
     })
@@ -1042,17 +1034,6 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         }
     })
 }
-pub fn process_icon(input_path: &str) -> Vec<u8> {
-    let img = image::open(input_path).expect("open image");
-    let resized = img.resize_exact(256, 144, image::imageops::FilterType::Lanczos3);
-    resized.to_rgba8().into_raw()
-}
-
-pub fn save_cache_meta(meta: &[(String, String, i32, i32)]) -> io::Result<()> {
-    let bytes = bincode::serialize(meta).map_err(|e| io::Error::other(e.to_string()))?;
-    std::fs::write("app_cache.bin", bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1095,19 +1076,20 @@ mod tests {
     fn hiding_the_last_app_can_be_undone() {
         let apps = vec![app("one")];
         let mut ui = UiState::default();
+        rebuild_visible(&apps, &mut ui);
         handle_dpad(&apps, &mut ui, 6);
         ui.control_idx = 6;
         assert_eq!(
             handle_dpad(&apps, &mut ui, 4).as_deref(),
             Some("__hide__:one")
         );
-        assert_eq!(visible_count(&apps, &ui.hidden), 0);
+        assert_eq!(ui.visible.len(), 0);
         ui.control_idx = 4;
         assert_eq!(
             handle_dpad(&apps, &mut ui, 4).as_deref(),
             Some("__show_all__")
         );
-        assert_eq!(visible_count(&apps, &ui.hidden), 1);
+        assert_eq!(ui.visible.len(), 1);
     }
 
     #[test]
@@ -1115,6 +1097,7 @@ mod tests {
         let apps = vec![app("one"), app("two"), app("three")];
         let mut ui = UiState::default();
         ui.hidden.push("two".into());
+        rebuild_visible(&apps, &mut ui);
         handle_dpad(&apps, &mut ui, 3);
         assert_eq!(handle_dpad(&apps, &mut ui, 4).as_deref(), Some("three"));
         handle_dpad(&apps, &mut ui, 6);
@@ -1131,6 +1114,7 @@ mod tests {
     fn options_track_package_after_reorder_and_removal() {
         let mut apps = vec![app("a"), app("b"), app("c")];
         let mut ui = UiState::default();
+        rebuild_visible(&apps, &mut ui);
         handle_dpad(&apps, &mut ui, 3);
         for (ids, expected) in [
             (vec!["b", "a", "c"], "__manage__:b"),
@@ -1175,6 +1159,7 @@ mod tests {
             fav_col: 1,
             ..UiState::default()
         };
+        rebuild_visible(&apps, &mut ui);
         let infos = ["aardvark", "alpha", "bravo"]
             .into_iter()
             .map(|name| AppInfo {
@@ -1193,6 +1178,7 @@ mod tests {
     fn grid_navigation_stops_at_edges_and_handles_incomplete_rows() {
         let apps: Vec<AppEntry> = (0..14).map(|i| app(&format!("app{i}"))).collect();
         let mut ui = UiState::default();
+        rebuild_visible(&apps, &mut ui);
         handle_dpad(&apps, &mut ui, 2);
         assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app0"));
         for _ in 0..5 {
@@ -1216,6 +1202,7 @@ mod tests {
     fn refresh_preserves_focus_when_an_app_moves_between_grid_and_top_row() {
         let mut apps: Vec<AppEntry> = (0..8).map(|i| app(&format!("app{i}"))).collect();
         let mut ui = UiState::default();
+        rebuild_visible(&apps, &mut ui);
         handle_dpad(&apps, &mut ui, 1);
         assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app6"));
         let infos = (1..8)
@@ -1235,6 +1222,7 @@ mod tests {
         let apps: Vec<AppEntry> = (0..9).map(|i| app(&format!("app{i}"))).collect();
         let mut ui = UiState::default();
         ui.hidden.push("app0".into());
+        rebuild_visible(&apps, &mut ui);
         for _ in 0..5 {
             handle_dpad(&apps, &mut ui, 3);
         }
@@ -1253,6 +1241,7 @@ mod tests {
     fn settings_action_keeps_control_center_open_for_return_navigation() {
         let apps = vec![app("one")];
         let mut ui = UiState::default();
+        rebuild_visible(&apps, &mut ui);
         handle_dpad(&apps, &mut ui, 6);
         handle_dpad(&apps, &mut ui, 0);
         assert_eq!(

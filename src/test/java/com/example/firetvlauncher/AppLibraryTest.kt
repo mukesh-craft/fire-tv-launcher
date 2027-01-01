@@ -26,6 +26,17 @@ class AppLibraryTest {
         assertEquals(listOf(apps[0],apps[1]),state.recentApps(apps))
     }
 
+    @Test fun launchComponentTracksPackageUpdatesAndNotDisplayNames() {
+        val app = AppInfo("tv.a", "News", 1, "tv.a.Main", true)
+        val library = AppLibrary().rename("tv.a", "Sports").togglePin("tv.a")
+        val installed = listOf(app, apps[1])
+        assertEquals(app.copy(label = "Sports"), library.arrange(installed).first())
+        val replacement = app.copy(activityName = "tv.a.New", leanback = false)
+        assertNotEquals(installed, listOf(replacement, apps[1]))
+        assertEquals(replacement.copy(label = "Sports"), library.arrange(listOf(replacement)).single())
+        assertTrue(library.arrange(emptyList()).isEmpty())
+    }
+
     @Test fun searchByNameAndPackage() {
         val list = AppLibrary().rename("tv.a","Café").arrange(apps)
         assertEquals(list.take(1),AppLibrary.search(list," CAFÉ "))

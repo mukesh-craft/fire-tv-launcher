@@ -40,8 +40,10 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/25.2.9519653"
           ./build_apk.sh
-          gradle testDebugUnitTest lintDebug
+          gradle testDebugUnitTest lintDebug assembleRelease
           apk=build/outputs/apk/debug/fire-tv-launcher-debug.apk
+          bash check_apk.sh "$apk"
+          bash check_apk.sh build/outputs/apk/release/*-unsigned.apk release
           for abi in arm64-v8a armeabi-v7a; do
             unzip -p "$apk" "lib/$abi/libfire_tv_launcher.so" > /tmp/firetv-"$abi".so
             test -s /tmp/firetv-"$abi".so

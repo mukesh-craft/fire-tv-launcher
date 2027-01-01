@@ -68,22 +68,26 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
 
     private lateinit var glView: GLSurfaceView
     private val handler = Handler(Looper.getMainLooper())
-    private val appLoader = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2))
+    private val appLoader = ThreadPoolExecutor(1, 1, 10L, TimeUnit.SECONDS, ArrayBlockingQueue(2)).apply {
+        allowCoreThreadTimeOut(true)
+    }
     private class Catalog(val installed: List<AppInfo>, library: AppLibrary) {
         val apps = library.arrange(installed)
         val byPackage = apps.associateBy { it.packageName }
     }
     private val panel by lazy { LibraryPanel(this) }
     private lateinit var library: AppLibrary
+    private var savedLibrary: String? = null
     private var importingPackage: String? = null
     private val appSnapshot = AtomicReference<Catalog?>(null)
     private val refreshQueued = AtomicBoolean(false)
     private val refreshRequested = AtomicBoolean(false)
-    private val staging by lazy { ArtworkStaging() }
+    // Single decoder owns the buffers until the GL thread consumes the result.
+    private val staging = AtomicReference<ArtworkStaging?>(null)
     @Volatile private var resumed = false
     @Volatile private var trimArtwork = false
     private val trimPending = AtomicBoolean(false)
-    private data class ArtworkResult(val packageName: String, val label: String, val updatedAt: Long, val artwork: AppArtwork?, val generation: Int)
+    private data class ArtworkResult(val app: AppInfo, val artwork: AppArtwork?, val generation: Int)
     private val pendingArtwork = AtomicReference<ArtworkResult?>(null)
     private val compactArtwork by lazy {
         val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
@@ -163,7 +167,11 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             }
         } catch (e: RejectedExecutionException) {
             refreshQueued.set(false)
-            if (!destroyed) Log.w("FireTvLauncher", "App refresh queue unavailable", e)
+            if (!destroyed && resumed) {
+                Log.w("FireTvLauncher", "App refresh queue busy; retrying", e)
+                handler.removeCallbacks(refreshAfterChanges)
+                handler.postDelayed(refreshAfterChanges, 150)
+            }
         }
     }
 
@@ -204,13 +212,18 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private fun loadArtwork(packageName: String) {
         val generation = artworkGeneration.get()
         val app = appSnapshot.get()?.byPackage?.get(packageName)
-        val label = app?.label ?: packageName
-        val updatedAt = app?.updatedAt ?: 0L
+        if (app == null) {
+            artworkLoading.set(false)
+            return
+        }
         try {
             appLoader.execute {
                 val artwork = try {
-                    if (destroyed || !resumed || generation != artworkGeneration.get()) null
-                    else AppQuery.getArtwork(applicationContext, packageName, label, compactArtwork, staging)
+                    if (destroyed || fallbackActive.get() || !resumed || generation != artworkGeneration.get()) null
+                    else {
+                        val buffers = staging.get() ?: ArtworkStaging(compactArtwork).also { staging.set(it) }
+                        AppQuery.getArtwork(applicationContext, app, buffers)
+                    }
                 } catch (e: OutOfMemoryError) {
                     Log.e("FireTvLauncher", "Not enough memory for app artwork", e)
                     null
@@ -218,13 +231,29 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
                     Log.w("FireTvLauncher", "Unable to load app artwork", e)
                     null
                 }
-                if (!destroyed) {
-                    pendingArtwork.set(ArtworkResult(packageName, label, updatedAt, artwork, generation))
-                    glView.requestRender()
+                // Serialize publication with pause, never decoding or GL work.
+                synchronized(pendingArtwork) {
+                    if (!destroyed && !fallbackActive.get() && resumed && generation == artworkGeneration.get()) {
+                        pendingArtwork.set(ArtworkResult(app, artwork, generation))
+                    } else {
+                        if (!resumed || destroyed || fallbackActive.get()) staging.set(null)
+                        artworkLoading.set(false)
+                    }
                 }
+                if (!destroyed && resumed) glView.requestRender()
             }
-        } catch (_: RejectedExecutionException) {
+        } catch (e: RejectedExecutionException) {
             artworkLoading.set(false)
+            if (!destroyed && resumed) {
+                Log.w("FireTvLauncher", "Artwork queue busy; retrying", e)
+                scheduleArtworkWake(150L)
+            }
+        }
+    }
+
+    private fun scheduleArtworkWake(delay: Long) {
+        if (retryWakePending.compareAndSet(false, true) && !handler.postDelayed(retryWake, delay)) {
+            retryWakePending.set(false)
         }
     }
 
@@ -256,8 +285,10 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         super.onCreate(savedInstanceState)
         importingPackage = savedInstanceState?.getString("importingPackage")
         val saved = preferences.getString(AppLibrary.KEY, null)
-        library = AppLibrary.restore(saved, preferences.getString(AppLibrary.PREVIOUS, null))
-        if (saved != null && AppLibrary.decode(saved) == null) message("Saved library damaged. Using recovery settings.")
+        val decoded = AppLibrary.decode(saved)
+        savedLibrary = saved.takeIf { decoded != null }
+        library = decoded ?: AppLibrary.restore(null, preferences.getString(AppLibrary.PREVIOUS, null))
+        if (saved != null && decoded == null) message("Saved library damaged. Using recovery settings.")
         syncHiddenApps()
         glView = GLSurfaceView(this)
         glView.setEGLContextClientVersion(2)
@@ -351,6 +382,12 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             dndReceiverRegistered = false
         }
         glView.onPause()
+        // The renderer has stopped reading. A decoder still running will see
+        // the changed generation and release its own reservation on completion.
+        synchronized(pendingArtwork) {
+            if (pendingArtwork.getAndSet(null) != null) artworkLoading.set(false)
+            staging.set(null)
+        }
         handler.removeCallbacks(retryWake)
         retryWakePending.set(false)
         super.onPause()
@@ -360,11 +397,21 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
             level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW until ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            trimArtwork = true
-            trimPending.set(true)
-            syncArtworkBudget()
-            if (::glView.isInitialized && resumed && !fallbackActive.get()) glView.requestRender()
+            trimArtworkMemory()
         }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimArtworkMemory()
+    }
+
+    private fun trimArtworkMemory() {
+        staging.set(null)
+        trimArtwork = true
+        trimPending.set(true)
+        syncArtworkBudget()
+        if (::glView.isInitialized && resumed && !fallbackActive.get()) glView.requestRender()
     }
 
     private fun syncArtworkBudget() {
@@ -388,14 +435,18 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun activateFallback() {
         if (fallbackActive.compareAndSet(false, true)) {
+            synchronized(pendingArtwork) {
+                pendingArtwork.set(null)
+                staging.set(null)
+            }
             runOnUiThread { showFallback() }
         }
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        if (!resumed) return
+        if (!resumed || fallbackActive.get()) return
         val apps = appSnapshot.get()?.apps
-        if (apps != null && apps != renderedApps) {
+        if (apps != null && apps !== renderedApps) {
             if (!nativeSetApps(apps)) {
                 activateFallback()
                 return
@@ -404,16 +455,14 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         }
         if (invalidateArtwork.getAndSet(false)) {
             nativeClearArtwork()
-            invalidatedPackages.clear()
-        } else {
-            while (true) nativeInvalidateArtwork(invalidatedPackages.poll() ?: break)
         }
+        while (true) nativeInvalidateArtwork(invalidatedPackages.poll() ?: break)
         pendingArtwork.getAndSet(null)?.let { result ->
             val art = result.artwork
-            val currentApp = appSnapshot.get()?.byPackage?.get(result.packageName)
-            if (currentApp != null && result.generation == artworkGeneration.get() && result.label == currentApp.label && result.updatedAt == currentApp.updatedAt) {
+            val currentApp = appSnapshot.get()?.byPackage?.get(result.app.packageName)
+            if (result.generation == artworkGeneration.get() && result.app == currentApp) {
                 nativeSetArtwork(
-                    result.packageName, art?.rgba, art?.width ?: 0, art?.height ?: 0,
+                    result.app.packageName, art?.rgba, art?.width ?: 0, art?.height ?: 0,
                     art?.title, art?.titleWidth ?: 0, art?.titleHeight ?: 0
                 )
             }
@@ -437,9 +486,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         if (artworkLoading.get()) return
         if (packageName?.startsWith("__retry__:") == true) {
             val delay = packageName.substringAfter(':').toLongOrNull()?.coerceIn(1L, 1000L) ?: 500L
-            if (retryWakePending.compareAndSet(false, true) && !handler.postDelayed(retryWake, delay)) {
-                retryWakePending.set(false)
-            }
+            scheduleArtworkWake(delay)
         } else if (packageName != null && artworkLoading.compareAndSet(false, true)) {
             loadArtwork(packageName)
         }
@@ -447,9 +494,15 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun message(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
-    private fun publish(installed: List<AppInfo>) {
+    private fun publish(installed: List<AppInfo>, reorganize: Boolean = false) {
+        val previous = appSnapshot.get()
+        if (!reorganize && previous?.installed == installed) {
+            // A package broadcast can invalidate artwork without changing its metadata.
+            if (!fallbackActive.get() && (invalidateArtwork.get() || invalidatedPackages.isNotEmpty())) glView.requestRender()
+            return
+        }
         val snapshot = Catalog(installed, library)
-        if (appSnapshot.get()?.apps != snapshot.apps) panel.close()
+        if (previous?.apps != snapshot.apps) panel.close()
         appSnapshot.set(snapshot)
         redraw()
     }
@@ -461,11 +514,11 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private fun save(next: AppLibrary) {
         if (next == library) return
         val old = library
-        preferences.edit().putString(AppLibrary.PREVIOUS, old.encode())
-            .putString(AppLibrary.KEY, next.encode()).apply()
+        preferences.edit().putString(AppLibrary.PREVIOUS, savedLibrary ?: old.encode())
+            .putString(AppLibrary.KEY, next.encode().also { savedLibrary = it }).apply()
         library = next
         if (old.order != next.order || old.pinned != next.pinned || old.names != next.names) {
-            appSnapshot.get()?.let { publish(it.installed) }
+            appSnapshot.get()?.let { publish(it.installed, reorganize = true) }
         }
     }
 
@@ -612,21 +665,38 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun launchPackage(pkg: String) {
-        val pm = packageManager
-        for (leanback in listOf(true, false)) {
+        if (!AppLibrary.validPackage(pkg) || pkg == packageName) {
+            message("Invalid application")
+            return
+        }
+        val app = appSnapshot.get()?.byPackage?.get(pkg)
+        // Use the explicit, exported launcher component discovered on the worker.
+        // If the package changed, retry with fresh Fire OS launch intents.
+        for (attempt in 0..2) {
             try {
-                val intent = (if (leanback) pm.getLeanbackLaunchIntentForPackage(pkg)
-                    else pm.getLaunchIntentForPackage(pkg)) ?: continue
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-                if (appSnapshot.get()?.byPackage?.containsKey(pkg) == true) save(library.launched(pkg))
-                return
+                val intent = when (attempt) {
+                    0 -> {
+                        val activity = app?.activityName ?: continue
+                        Intent(Intent.ACTION_MAIN)
+                            .addCategory(if (app.leanback) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER)
+                            .setClassName(pkg, activity)
+                    }
+                    1 -> packageManager.getLeanbackLaunchIntentForPackage(pkg)
+                    else -> packageManager.getLaunchIntentForPackage(pkg)
+                } ?: continue
+                if (intent.component?.packageName != pkg) continue
+                startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (e: android.content.ActivityNotFoundException) {
                 Log.w("FireTvLauncher", "App no longer available: $pkg", e)
+                continue
             } catch (e: SecurityException) {
                 Log.w("FireTvLauncher", "App launch rejected: $pkg", e)
+                continue
             }
+            if (app != null) save(library.launched(pkg))
+            return
         }
+        refreshApps()
         Toast.makeText(this, "Unable to open $pkg", Toast.LENGTH_SHORT).show()
     }
 
@@ -710,7 +780,8 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         }
         if (event.repeatCount > 0 && direction !in 0..3) return true
         val result = nativeOnDpad(direction, true)
-        handleResult(result)
+        if (direction in 0..3 && result == null) return true
+        if (!result.isNullOrEmpty()) handleResult(result)
         glView.requestRender()
         return true
     }
