@@ -5,16 +5,18 @@ use std::mem;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::sync::Mutex;
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
 
 pub const DESIGN_W: f32 = 1920.0;
 pub const DESIGN_H: f32 = 1080.0;
 pub const CONTROL_ACTIONS: [&str; 8] = [
-    "__power__", "__wifi__", "__dnd__", "__audio__", "__sleep__", "__firefox__", "__hide__", "__settings__",
+    "__power__", "__wifi__", "__dnd__", "__audio__", "__show_all__", "__firefox__", "__hide__", "__settings__",
 ];
 pub const CONTROL_LABELS: [&str; 8] = [
-    "Power Off", "Wi-Fi Settings", "Do Not Disturb", "Audio Output", "Sleep Timer", "Firefox", "Hide Focused App", "Fire TV Settings",
+    "Power Off", "Wi-Fi Settings", "Do Not Disturb", "Audio Output", "Show Hidden Apps", "Firefox", "Hide Focused App", "Fire TV Settings",
 ];
-pub const CONTROL_GLYPHS: [&str; 8] = ["P", "W", "D", "A", "S", "F", "H", "X"];
+pub const CONTROL_GLYPHS: [&str; 8] = ["P", "W", "D", "A", "R", "F", "H", "X"];
 
 const FONT_TEX: u32 = u32::MAX;
 
@@ -44,12 +46,29 @@ extern "system" {
     fn eglGetProcAddress(name: *const c_char) -> *mut c_void;
 }
 
+#[cfg(target_os = "android")]
+#[link(name = "dl")]
+extern "C" {
+    fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+
 fn load_gl() {
     gl::load_with(|name| {
         #[cfg(target_os = "android")]
         {
             let c = CString::new(name).unwrap();
-            unsafe { eglGetProcAddress(c.as_ptr()) as *const c_void }
+            unsafe {
+                let proc = eglGetProcAddress(c.as_ptr());
+                if !proc.is_null() {
+                    proc as *const c_void
+                } else {
+                    // EGL implementations need not expose core GLES functions.
+                    static GLES_LIBRARY: OnceLock<usize> = OnceLock::new();
+                    let handle = *GLES_LIBRARY.get_or_init(|| dlopen(c"libGLESv2.so".as_ptr(), 2) as usize);
+                    if handle == 0 { ptr::null() } else { dlsym(handle as *mut c_void, c.as_ptr()) as *const c_void }
+                }
+            }
         }
         #[cfg(not(target_os = "android"))]
         {
@@ -94,16 +113,13 @@ fn make_texture(rgba: &[u8], w: i32, h: i32) -> u32 {
     }
 }
 
-pub fn upload_texture(rgba_bgra: &[u8], w: i32, h: i32) -> u32 {
-    // Android ARGB_8888 little-endian bytes are B,G,R,A. Swizzle to R,G,B,A, upload, caller drops the CPU buffer.
-    let mut rgba = Vec::with_capacity(rgba_bgra.len());
-    for px in rgba_bgra.chunks_exact(4) {
-        rgba.push(px[2]);
-        rgba.push(px[1]);
-        rgba.push(px[0]);
-        rgba.push(px[3]);
-    }
-    make_texture(&rgba, w, h)
+pub fn upload_texture(rgba: &[u8], w: i32, h: i32) -> u32 {
+    make_texture(rgba, w, h)
+}
+
+// GL objects belong to an EGL context and must not be reused after it is lost.
+pub fn reset_gl() {
+    *GLSTATE.lock().unwrap() = None;
 }
 
 pub fn delete_texture(tex: u32) {
@@ -174,15 +190,15 @@ fn ensure_gl_locked(slot: &mut Option<GlState>) {
                 vec2 half_size = v_size * 0.5;
                 vec2 q = abs(v_local) - half_size + vec2(radius);
                 float sdf = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-                float aa = smoothstep(0.75, -0.75, sdf);
+                float aa = 1.0 - smoothstep(-0.75, 0.75, sdf);
                 if (aa * alpha < 0.003) {
                     discard;
                 }
                 alpha *= aa;
                 if (mode < 1.5) {
                     float border = smoothstep(-3.0, 0.0, sdf);
-                    float topness = smoothstep(half_size.y, -half_size.y, v_local.y);
-                    float diag = smoothstep(0.85, 0.0, abs((v_local.x + v_local.y) / max(v_size.x, v_size.y)));
+                    float topness = 1.0 - smoothstep(-half_size.y, half_size.y, v_local.y);
+                    float diag = 1.0 - smoothstep(0.0, 0.85, abs((v_local.x + v_local.y) / max(v_size.x, v_size.y)));
                     float sheen = border * (0.10 + 0.16 * topness) + diag * 0.045 * (1.0 - border);
                     col += vec3(sheen) * (1.0 - col);
                     col = mix(col, vec3(1.0), border * 0.10);
@@ -351,7 +367,7 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
         gl::ClearColor(11.0 / 255.0, 14.0 / 255.0, 22.0 / 255.0, 1.0);
         gl::Clear(gl::COLOR_BUFFER_BIT);
         gl::UseProgram(st.program);
-        gl::Uniform2f(st.u_viewport, view_w as f32, view_h as f32);
+        gl::Uniform2f(st.u_viewport, DESIGN_W, DESIGN_H);
     }
     let mut batch: Batch = Vec::new();
     let visible = visible_indices(apps, &ui.hidden);
@@ -478,7 +494,6 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
             }
             let suffix: Option<&str> = match idx {
                 2 => Some(if ui.dnd { "ON" } else { "OFF" }),
-                4 => Some(if ui.sleep { "ON" } else { "OFF" }),
                 _ => None,
             };
             if let Some(suf) = suffix {
@@ -499,16 +514,15 @@ pub fn render_frame_gl(apps: &[AppEntry], ui: &mut UiState, view_w: i32, view_h:
             }
             gl::BufferData(gl::ARRAY_BUFFER, (verts.len() * mem::size_of::<Vert>()) as isize, verts.as_ptr().cast::<c_void>(), gl::DYNAMIC_DRAW);
             let stride = mem::size_of::<Vert>() as i32;
-            let base = verts.as_ptr().cast::<u8>();
             for loc in 0..6u32 {
                 gl::EnableVertexAttribArray(loc);
             }
-            gl::VertexAttribPointer(0, 2, gl::FLOAT, gl::FALSE, stride, base.add(0).cast::<c_void>());
-            gl::VertexAttribPointer(1, 2, gl::FLOAT, gl::FALSE, stride, base.add(8).cast::<c_void>());
-            gl::VertexAttribPointer(2, 2, gl::FLOAT, gl::FALSE, stride, base.add(16).cast::<c_void>());
-            gl::VertexAttribPointer(3, 2, gl::FLOAT, gl::FALSE, stride, base.add(24).cast::<c_void>());
-            gl::VertexAttribPointer(4, 3, gl::FLOAT, gl::FALSE, stride, base.add(32).cast::<c_void>());
-            gl::VertexAttribPointer(5, 4, gl::FLOAT, gl::FALSE, stride, base.add(44).cast::<c_void>());
+            gl::VertexAttribPointer(0, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, pos) as *const c_void);
+            gl::VertexAttribPointer(1, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, uv) as *const c_void);
+            gl::VertexAttribPointer(2, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, local) as *const c_void);
+            gl::VertexAttribPointer(3, 2, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, size) as *const c_void);
+            gl::VertexAttribPointer(4, 3, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, params) as *const c_void);
+            gl::VertexAttribPointer(5, 4, gl::FLOAT, gl::FALSE, stride, mem::offset_of!(Vert, color) as *const c_void);
             let bind_tex = if *tex == FONT_TEX { st.font_tex } else if *tex == 0 { st.dummy_tex } else { *tex };
             gl::BindTexture(gl::TEXTURE_2D, bind_tex);
             gl::DrawArrays(gl::TRIANGLES, 0, verts.len() as i32);

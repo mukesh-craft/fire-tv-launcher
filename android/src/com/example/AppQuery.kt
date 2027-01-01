@@ -7,8 +7,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 class AppInfo(
     val packageName: String,
@@ -28,6 +26,7 @@ object AppQuery {
             val intent = Intent(Intent.ACTION_MAIN).addCategory(category)
             for (info in pm.queryIntentActivities(intent, 0)) {
                 val pkg = info.activityInfo.packageName
+                if (pkg == context.packageName) continue
                 if (!seen.add(pkg)) continue
                 val ai = info.activityInfo.applicationInfo ?: continue
                 if (!ai.enabled) continue
@@ -38,7 +37,7 @@ object AppQuery {
                 result.add(AppInfo(pkg, label, rgba, w, h))
             }
         }
-        return result
+        return result.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }
 
     private fun drawableBitmap(drawable: Drawable?): Bitmap? {
@@ -73,9 +72,19 @@ object AppQuery {
             }
             source.recycle()
         }
-        val buffer = ByteBuffer.allocate(bitmap.rowBytes * bitmap.height).order(ByteOrder.nativeOrder())
-        bitmap.copyPixelsToBuffer(buffer)
+        // getPixels supplies color integers in a documented ARGB representation.
+        // Convert explicitly so the OpenGL texture always receives RGBA bytes.
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val rgba = ByteArray(pixels.size * 4)
+        for (i in pixels.indices) {
+            val color = pixels[i]
+            rgba[i * 4] = (color shr 16).toByte()
+            rgba[i * 4 + 1] = (color shr 8).toByte()
+            rgba[i * 4 + 2] = color.toByte()
+            rgba[i * 4 + 3] = (color ushr 24).toByte()
+        }
         bitmap.recycle()
-        return Triple(buffer.array(), width, height)
+        return Triple(rgba, width, height)
     }
 }
