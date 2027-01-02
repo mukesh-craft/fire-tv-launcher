@@ -641,17 +641,40 @@ fn draw_text_stretched(
     color: [f32; 4],
     text: &str,
 ) {
-    let size_x = if batch.advances.is_some() { 32. * sx / 2.8 } else { 8. * sx };
-    let size_y = if batch.advances.is_some() { 32. * sy / 2.8 } else { 8. * sy };
+    let size_x = if batch.advances.is_some() {
+        32. * sx / 2.8
+    } else {
+        8. * sx
+    };
+    let size_y = if batch.advances.is_some() {
+        32. * sy / 2.8
+    } else {
+        8. * sy
+    };
     let mut cx = x;
     for ch in text.chars() {
         if ch != ' ' {
-            let idx = if (' '..='~').contains(&ch) { (ch as u32) - 32 } else { 0 };
+            let idx = if (' '..='~').contains(&ch) {
+                (ch as u32) - 32
+            } else {
+                0
+            };
             let col = (idx % 16) as f32;
             let row = (idx / 16) as f32;
             let u0 = col * 8.0 / 128.0;
             let v0 = row * 8.0 / 48.0;
-            push_quad(batch, FONT_TEX, cx - (size_x - 8. * sx) * 0.5, y - (size_y - 8. * sy) * 0.5, size_x, size_y, [u0, v0, u0 + 8.0 / 128.0, v0 + 8.0 / 48.0], 0.0, 2.0, color);
+            push_quad(
+                batch,
+                FONT_TEX,
+                cx - (size_x - 8. * sx) * 0.5,
+                y - (size_y - 8. * sy) * 0.5,
+                size_x,
+                size_y,
+                [u0, v0, u0 + 8.0 / 128.0, v0 + 8.0 / 48.0],
+                0.0,
+                2.0,
+                color,
+            );
         }
         cx += batch.advance(ch, sx);
     }
@@ -858,12 +881,23 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
     if ui.panel_t < 0.001 && !ui.control_open {
         ui.panel_t = 0.0;
     }
-    let idle = ui.last_key.map_or(true, |t| t.elapsed().as_secs() >= 20);
-    let preview_target = if ui.control_open || focused.is_none() { 0.0 } else if idle { 1.0 } else { 0.0 };
+    let idle = ui.last_key.is_none_or(|t| t.elapsed().as_secs() >= 20);
+    let preview_target = if ui.control_open || focused.is_none() {
+        0.0
+    } else if idle {
+        1.0
+    } else {
+        0.0
+    };
     ui.preview_t += (preview_target - ui.preview_t) * panel_step;
-    if (preview_target - ui.preview_t).abs() < 0.005 { ui.preview_t = preview_target; }
-    if ui.preview_t < 0.001 && preview_target == 0.0 { ui.preview_t = 0.0; }
-    let mut animating = ui.panel_t != panel_target || ui.preview_t != preview_target
+    if (preview_target - ui.preview_t).abs() < 0.005 {
+        ui.preview_t = preview_target;
+    }
+    if ui.preview_t < 0.001 && preview_target == 0.0 {
+        ui.preview_t = 0.0;
+    }
+    let mut animating = ui.panel_t != panel_target
+        || ui.preview_t != preview_target
         || ui
             .anim_started
             .is_some_and(|started| started.elapsed().as_secs_f32() < 0.18);
@@ -950,7 +984,18 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
             let wall = crate::wallpaper_tex();
             let ptex = if wall != 0 { wall } else { apps[index].tex };
             if ptex != 0 {
-                push_quad(batch, ptex, 0., 0., DESIGN_W, DESIGN_H, [0., 0., 1., 1.], 0., 4., [1., 1., 1., ui.preview_t]);
+                push_quad(
+                    batch,
+                    ptex,
+                    0.,
+                    0.,
+                    DESIGN_W,
+                    DESIGN_H,
+                    [0., 0., 1., 1.],
+                    0.,
+                    4.,
+                    [1., 1., 1., ui.preview_t],
+                );
             }
         }
         if ui.preview_t > 0.5 {
@@ -958,13 +1003,36 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
                 let app = &apps[index];
                 let mut title = app.label.to_uppercase();
                 if title.trim().is_empty() {
-                    title = app.package.rsplit('.').next().unwrap_or("APP").to_uppercase();
+                    title = app
+                        .package
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or("APP")
+                        .to_uppercase();
                 }
                 let mut sx = 9.0f32;
                 let w = batch.width(&title, sx);
-                if w > 1500.0 { sx *= 1500.0 / w; }
-                draw_text_stretched(batch, 54., 26., sx, 15.0, rgba(255., 255., 255., 0.98 * ui.preview_t), &title);
-                draw_text(batch, 58., 232., 2.6, rgba(245., 248., 252., 0.92 * ui.preview_t), 0, "TV APP");
+                if w > 1500.0 {
+                    sx *= 1500.0 / w;
+                }
+                draw_text_stretched(
+                    batch,
+                    54.,
+                    26.,
+                    sx,
+                    15.0,
+                    rgba(255., 255., 255., 0.98 * ui.preview_t),
+                    &title,
+                );
+                draw_text(
+                    batch,
+                    58.,
+                    232.,
+                    2.6,
+                    rgba(245., 248., 252., 0.92 * ui.preview_t),
+                    0,
+                    "TV APP",
+                );
             }
         }
     }
@@ -1072,7 +1140,12 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
                     256.0,
                     TILE_HEIGHT,
                     27.0,
-                    scale_for(ui, row, pos, is_f) * if row == 0 { 1.0 + ui.preview_t * 0.12 } else { 1.0 },
+                    scale_for(ui, row, pos, is_f)
+                        * if row == 0 {
+                            1.0 + ui.preview_t * 0.12
+                        } else {
+                            1.0
+                        },
                     is_f,
                     1.,
                 );

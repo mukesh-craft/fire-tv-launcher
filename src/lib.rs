@@ -303,7 +303,9 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
 ) {
     jni_entry(env, "nativeOnSurfaceCreated", (), |_| {
         render::reset_gl();
-        if let Ok(mut w) = WALLPAPER.lock() { *w = 0; }
+        if let Ok(mut w) = WALLPAPER.lock() {
+            *w = 0;
+        }
         let mut apps = APPS.lock().map_err(|_| "app state unavailable")?;
         invalidate_context_artwork(&mut apps);
         Ok(())
@@ -519,7 +521,9 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
             return Err("wallpaper upload failed".into());
         }
         let old = {
-            let mut w = WALLPAPER.lock().map_err(|_| "wallpaper state unavailable")?;
+            let mut w = WALLPAPER
+                .lock()
+                .map_err(|_| "wallpaper state unavailable")?;
             std::mem::replace(&mut *w, tex)
         };
         render::delete_texture(old);
@@ -756,10 +760,21 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
 
         let avg = {
             let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
-            for px in icon.chunks_exact(4).step_by(37) {
-                r += px[0] as u64; g += px[1] as u64; b += px[2] as u64; n += 1;
+            for px in icon.as_chunks::<4>().0.iter().step_by(37) {
+                r += px[0] as u64;
+                g += px[1] as u64;
+                b += px[2] as u64;
+                n += 1;
             }
-            if n > 0 { [r as f32 / n as f32 / 255.0, g as f32 / n as f32 / 255.0, b as f32 / n as f32 / 255.0] } else { [0.05, 0.08, 0.12] }
+            if n > 0 {
+                [
+                    r as f32 / n as f32 / 255.0,
+                    g as f32 / n as f32 / 255.0,
+                    b as f32 / n as f32 / 255.0,
+                ]
+            } else {
+                [0.05, 0.08, 0.12]
+            }
         };
         // Only the render thread mutates app indices or GL objects.
         // Do not hold the app lock during a driver upload.
