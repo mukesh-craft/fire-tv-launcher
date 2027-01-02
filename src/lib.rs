@@ -26,6 +26,7 @@ pub struct AppEntry {
     pub title_height: i32,
     pub width: i32,
     pub height: i32,
+    pub avg: [f32; 3],
     pub artwork_attempted: bool,
     artwork_last_used: Option<Instant>,
     artwork_required_bytes: usize,
@@ -56,6 +57,8 @@ pub struct UiState {
     pub anim_from_idx: usize,
     pub anim_started: Option<Instant>,
     pub last_frame: Option<Instant>,
+    pub preview_t: f32,
+    pub last_key: Option<Instant>,
 }
 
 impl Default for UiState {
@@ -76,6 +79,8 @@ impl Default for UiState {
             anim_from_idx: 0,
             anim_started: None,
             last_frame: None,
+            preview_t: 1.0,
+            last_key: None,
         }
     }
 }
@@ -97,7 +102,10 @@ static UI: Mutex<UiState> = Mutex::new(UiState {
     anim_from_idx: 0,
     anim_started: None,
     last_frame: None,
+    preview_t: 1.0,
+    last_key: None,
 });
+static WALLPAPER: Mutex<u32> = Mutex::new(0);
 static VIEW: Mutex<(i32, i32)> = Mutex::new((0, 0));
 static CLOCK: Mutex<String> = Mutex::new(String::new());
 
@@ -295,6 +303,7 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
 ) {
     jni_entry(env, "nativeOnSurfaceCreated", (), |_| {
         render::reset_gl();
+        if let Ok(mut w) = WALLPAPER.lock() { *w = 0; }
         let mut apps = APPS.lock().map_err(|_| "app state unavailable")?;
         invalidate_context_artwork(&mut apps);
         Ok(())
@@ -485,6 +494,39 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
     })
 }
 
+pub fn wallpaper_tex() -> u32 {
+    WALLPAPER.lock().map_or(0, |t| *t)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nativeSetWallpaper(
+    env: JNIEnv,
+    _this: JObject,
+    pixels: JByteBuffer,
+    width: jint,
+    height: jint,
+) {
+    jni_entry(env, "nativeSetWallpaper", (), |env| {
+        if !matches!((width, height), (960, 540)) {
+            return Err("invalid wallpaper dimensions".into());
+        }
+        let data = artwork_pixels(env, &pixels, (960 * 540 * 4) as usize)?.to_vec();
+        if !render::ensure_gl() {
+            return Err("OpenGL not ready".into());
+        }
+        let tex = render::upload_texture(&data, width, height);
+        if tex == 0 {
+            return Err("wallpaper upload failed".into());
+        }
+        let old = {
+            let mut w = WALLPAPER.lock().map_err(|_| "wallpaper state unavailable")?;
+            std::mem::replace(&mut *w, tex)
+        };
+        render::delete_texture(old);
+        Ok(())
+    })
+}
+
 fn replace_apps(apps: &mut Vec<AppEntry>, ui: &mut UiState, infos: Vec<AppInfo>) -> Vec<u32> {
     let focused = focused_package(apps, ui);
     let mut old: std::collections::HashMap<String, AppEntry> = apps
@@ -503,6 +545,7 @@ fn replace_apps(apps: &mut Vec<AppEntry>, ui: &mut UiState, infos: Vec<AppInfo>)
             title_height: 0,
             width: 0,
             height: 0,
+            avg: [0.05, 0.08, 0.12],
             artwork_attempted: false,
             artwork_last_used: None,
             artwork_required_bytes: 0,
@@ -711,6 +754,13 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
             render::delete_texture(tex);
         }
 
+        let avg = {
+            let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+            for px in icon.chunks_exact(4).step_by(37) {
+                r += px[0] as u64; g += px[1] as u64; b += px[2] as u64; n += 1;
+            }
+            if n > 0 { [r as f32 / n as f32 / 255.0, g as f32 / n as f32 / 255.0, b as f32 / n as f32 / 255.0] } else { [0.05, 0.08, 0.12] }
+        };
         // Only the render thread mutates app indices or GL objects.
         // Do not hold the app lock during a driver upload.
         let upload = (|| -> BoundaryResult<(u32, u32)> {
@@ -750,6 +800,7 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
                     (app.width, app.height) = (width, height);
                 }
                 (app.title_width, app.title_height) = (title_width, title_height);
+                app.avg = avg;
                 app.artwork_last_used = Some(Instant::now());
                 artwork_succeeded(app);
                 drop(apps);
@@ -1009,6 +1060,7 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         let result = {
             let apps = APPS.lock().map_err(|_| "app state unavailable")?;
             let mut ui = UI.lock().map_err(|_| "UI state unavailable")?;
+            ui.last_key = Some(Instant::now());
             let previous = (ui.row, ui.fav_col, ui.dock_col, ui.control_idx);
             let result = handle_dpad(&apps, &mut ui, direction);
             if direction <= 3 && previous == (ui.row, ui.fav_col, ui.dock_col, ui.control_idx) {
@@ -1049,6 +1101,7 @@ mod tests {
             title_height: 0,
             width: 0,
             height: 0,
+            avg: [0.05, 0.08, 0.12],
             artwork_attempted: false,
             artwork_last_used: None,
             artwork_required_bytes: 0,

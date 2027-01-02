@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Bundle
@@ -65,6 +67,9 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private external fun nativeClearArtwork()
     private external fun nativeInvalidateArtwork(packageName: String)
     private external fun nativeSetArtworkBudget(bytes: Int)
+    private external fun nativeSetWallpaper(pixels: ByteBuffer, width: Int, height: Int)
+    @Volatile private var wallpaperPixels: ByteBuffer? = null
+    @Volatile private var wallpaperAttempted = false
 
     private lateinit var glView: GLSurfaceView
     private val handler = Handler(Looper.getMainLooper())
@@ -281,6 +286,31 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         }
     }
 
+    private fun loadWallpaperPixels(): ByteBuffer? {
+        return try {
+            val path = "/storage/emulated/0/Pictures/Glass/background.jpg"
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 720) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeFile(path, opts) ?: return null
+            val scaled = Bitmap.createScaledBitmap(decoded, 960, 540, true)
+            if (scaled !== decoded) decoded.recycle()
+            val pixels = IntArray(960 * 540)
+            scaled.getPixels(pixels, 0, 960, 0, 0, 960, 540)
+            scaled.recycle()
+            val buffer = ByteBuffer.allocateDirect(960 * 540 * 4)
+            for (argb in pixels) buffer.putInt(Integer.rotateLeft(argb, 8))
+            buffer.flip()
+            buffer
+        } catch (e: Exception) {
+            Log.w("FireTvLauncher", "No custom wallpaper loaded", e)
+            null
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         importingPackage = savedInstanceState?.getString("importingPackage")
@@ -302,6 +332,8 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         appLoader.execute {
             try {
                 uiFont = AppQuery.uiFont()
+                wallpaperPixels = loadWallpaperPixels()
+                if (resumed && !destroyed) glView.requestRender()
                 if (resumed && !destroyed) glView.requestRender()
             } catch (e: RuntimeException) {
                 Log.w("FireTvLauncher", "Using fallback font", e)
@@ -426,6 +458,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         nativeOnSurfaceCreated()
         fontAttempted = false
+        wallpaperAttempted = false
         renderedApps = null
     }
 
@@ -467,6 +500,10 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
                 )
             }
             artworkLoading.set(false)
+        }
+        if (!wallpaperAttempted) {
+            wallpaperAttempted = true
+            wallpaperPixels?.let { nativeSetWallpaper(it, 960, 540); glView.requestRender() }
         }
         if (!fontAttempted) uiFont?.let {
             fontAttempted = true

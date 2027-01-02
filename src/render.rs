@@ -300,12 +300,19 @@ fn ensure_gl_locked(slot: &mut Option<GlState>) -> bool {
                 vec4 t = texture2D(u_tex, v_uv);
                 col = v_color.rgb;
                 alpha = v_color.a * t.a;
-            } else {
+            } else if (mode < 3.5) {
                 vec2 d = v_uv - vec2(0.77,0.30);
                 float glow = max(0.0, 1.0 - dot(d,d)*1.65);
-                vec3 base = mix(vec3(0.06,0.11,0.19),vec3(0.023,0.035,0.065),v_uv.y);
-                col = base + vec3(0.025,0.19,0.21)*glow*glow;
-                alpha = 1.0;
+                vec3 base = mix(vec3(0.045,0.075,0.13),vec3(0.015,0.025,0.05),v_uv.y);
+                col = base + (v_color.rgb*0.55 + vec3(0.02,0.13,0.15))*glow*glow;
+                alpha = v_color.a;
+            } else {
+                vec4 t = texture2D(u_tex, v_uv);
+                float bottom = smoothstep(0.45, 1.0, v_uv.y);
+                float top = smoothstep(0.35, 0.0, v_uv.y);
+                float f = mix(1.0, 0.36, bottom) * mix(0.62, 1.0, 1.0 - top);
+                col = t.rgb * f;
+                alpha = v_color.a * t.a;
             }
             if (mode < 2.5) {
                 vec2 half_size = v_size * 0.5;
@@ -625,6 +632,31 @@ fn draw_text(
     }
 }
 
+fn draw_text_stretched(
+    batch: &mut Batch,
+    x: f32,
+    y: f32,
+    sx: f32,
+    sy: f32,
+    color: [f32; 4],
+    text: &str,
+) {
+    let size_x = if batch.advances.is_some() { 32. * sx / 2.8 } else { 8. * sx };
+    let size_y = if batch.advances.is_some() { 32. * sy / 2.8 } else { 8. * sy };
+    let mut cx = x;
+    for ch in text.chars() {
+        if ch != ' ' {
+            let idx = if (' '..='~').contains(&ch) { (ch as u32) - 32 } else { 0 };
+            let col = (idx % 16) as f32;
+            let row = (idx / 16) as f32;
+            let u0 = col * 8.0 / 128.0;
+            let v0 = row * 8.0 / 48.0;
+            push_quad(batch, FONT_TEX, cx - (size_x - 8. * sx) * 0.5, y - (size_y - 8. * sy) * 0.5, size_x, size_y, [u0, v0, u0 + 8.0 / 128.0, v0 + 8.0 / 48.0], 0.0, 2.0, color);
+        }
+        cx += batch.advance(ch, sx);
+    }
+}
+
 fn draw_app_label(
     batch: &mut Batch,
     app: &AppEntry,
@@ -671,9 +703,9 @@ fn ease_out(t: f32) -> f32 {
 
 fn target_for_row(row: usize) -> f32 {
     match row {
-        0 => 1.13,
+        0 => 1.16,
         2 => 1.07,
-        _ => 1.11,
+        _ => 1.14,
     }
 }
 
@@ -826,7 +858,12 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
     if ui.panel_t < 0.001 && !ui.control_open {
         ui.panel_t = 0.0;
     }
-    let mut animating = ui.panel_t != panel_target
+    let idle = ui.last_key.map_or(true, |t| t.elapsed().as_secs() >= 20);
+    let preview_target = if ui.control_open || focused.is_none() { 0.0 } else if idle { 1.0 } else { 0.0 };
+    ui.preview_t += (preview_target - ui.preview_t) * panel_step;
+    if (preview_target - ui.preview_t).abs() < 0.005 { ui.preview_t = preview_target; }
+    if ui.preview_t < 0.001 && preview_target == 0.0 { ui.preview_t = 0.0; }
+    let mut animating = ui.panel_t != panel_target || ui.preview_t != preview_target
         || ui
             .anim_started
             .is_some_and(|started| started.elapsed().as_secs_f32() < 0.18);
@@ -844,6 +881,10 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
         animating = true;
     }
     let offset = ui.dock_off;
+    let bg_tint = focused.map_or([0.05, 0.09, 0.14, 1.0], |i| {
+        let a = apps[i].avg;
+        [a[0], a[1], a[2], 1.0]
+    });
     push_quad(
         batch,
         0,
@@ -854,7 +895,7 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
         [0., 0., 1., 1.],
         0.,
         3.,
-        [1.; 4],
+        bg_tint,
     );
     if let Some(index) = focused {
         let app = &apps[index];
@@ -864,13 +905,14 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
                 .anim_started
                 .map_or(1., |at| ease_out(at.elapsed().as_secs_f32() / 0.18));
             let ink = rgba(155., 245., 226., 1.);
-            solid(batch, 110., y - 108., 52., 5., 2., ink);
-            draw_text(batch, 110., y - 78., 2.8, ink, 0, "NOW IN FOCUS");
+            let slide = (1.0 - reveal) * 26.0;
+            solid(batch, 110. + slide, y - 108., 52., 5., 2., ink);
+            draw_text(batch, 110. + slide, y - 78., 2.8, ink, 0, "NOW IN FOCUS");
             let size = if app.title_tex == 0 { 4.5 } else { 9. };
             draw_app_label(
                 batch,
                 app,
-                108.,
+                108. + slide,
                 y - 22.,
                 size,
                 rgba(249., 253., 255., 1.),
@@ -878,7 +920,7 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
             );
             draw_text(
                 batch,
-                110.,
+                110. + slide,
                 y + 94.,
                 2.6,
                 rgba(191., 210., 229., 1.),
@@ -889,15 +931,40 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
                 draw_card(
                     batch,
                     app.tex,
-                    1470.,
-                    y,
+                    1470. + (1.0 - reveal) * 56.0,
+                    y - (1.0 - reveal) * 14.0,
                     640.,
                     360.,
                     44.,
-                    0.98 + 0.02 * reveal,
+                    0.94 + 0.06 * reveal,
                     false,
-                    0.7 + 0.3 * reveal,
+                    0.45 + 0.55 * reveal,
                 );
+            }
+        }
+    }
+
+    // Idle preview (GlassOS opening screen): full-bleed artwork, giant condensed title.
+    if ui.preview_t > 0.01 {
+        if let Some(index) = focused {
+            let wall = crate::wallpaper_tex();
+            let ptex = if wall != 0 { wall } else { apps[index].tex };
+            if ptex != 0 {
+                push_quad(batch, ptex, 0., 0., DESIGN_W, DESIGN_H, [0., 0., 1., 1.], 0., 4., [1., 1., 1., ui.preview_t]);
+            }
+        }
+        if ui.preview_t > 0.5 {
+            if let Some(index) = focused {
+                let app = &apps[index];
+                let mut title = app.label.to_uppercase();
+                if title.trim().is_empty() {
+                    title = app.package.rsplit('.').next().unwrap_or("APP").to_uppercase();
+                }
+                let mut sx = 9.0f32;
+                let w = batch.width(&title, sx);
+                if w > 1500.0 { sx *= 1500.0 / w; }
+                draw_text_stretched(batch, 54., 26., sx, 15.0, rgba(255., 255., 255., 0.98 * ui.preview_t), &title);
+                draw_text(batch, 58., 232., 2.6, rgba(245., 248., 252., 0.92 * ui.preview_t), 0, "TV APP");
             }
         }
     }
@@ -1005,7 +1072,7 @@ fn prepare_frame(batch: &mut Batch, apps: &[AppEntry], ui: &mut UiState, clock: 
                     256.0,
                     TILE_HEIGHT,
                     27.0,
-                    scale_for(ui, row, pos, is_f),
+                    scale_for(ui, row, pos, is_f) * if row == 0 { 1.0 + ui.preview_t * 0.12 } else { 1.0 },
                     is_f,
                     1.,
                 );
