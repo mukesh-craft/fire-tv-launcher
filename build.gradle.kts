@@ -3,19 +3,35 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.0.20"
 }
 
+fun artworkBudgetKiB(property: String, default: Int): Int {
+    val value = providers.gradleProperty(property).orElse(default.toString()).get().toInt()
+    require(value in 512..65536) { "$property must be between 512 and 65536 KiB" }
+    return value
+}
+
 android {
     namespace = "com.example.firetvlauncher"
     compileSdk = 34
+    ndkVersion = "25.2.9519653"
+
+    buildFeatures { buildConfig = true }
 
     defaultConfig {
+        buildConfigField("int", "ARTWORK_BUDGET_KIB", artworkBudgetKiB("fireTvArtworkBudgetKiB", 10240).toString())
+        buildConfigField("int", "TRIM_ARTWORK_BUDGET_KIB", artworkBudgetKiB("fireTvTrimArtworkBudgetKiB", 3072).toString())
         applicationId = "com.example.firetvlauncher"
         minSdk = 22
         targetSdk = 30
         versionCode = 1
         versionName = "1.0"
         ndk {
-            abiFilters += listOf("armeabi-v7a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
+    }
+
+    lint {
+        // This build is for Fire OS, not Google Play distribution.
+        disable += "ExpiredTargetSdkVersion"
     }
 
     compileOptions {
@@ -45,4 +61,6 @@ android {
 
 dependencies {
     implementation(kotlin("stdlib"))
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

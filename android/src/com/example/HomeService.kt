@@ -22,11 +22,12 @@ class HomeService : AccessibilityService() {
         if (event != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_HOME) {
             val intent = Intent(this, GLSurfaceViewActivity::class.java)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            try {
+            return try {
                 startActivity(intent)
+                true
             } catch (ignored: Exception) {
+                false
             }
-            return true
         }
         return super.onKeyEvent(event)
     }
