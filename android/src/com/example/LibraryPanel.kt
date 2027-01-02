@@ -39,6 +39,7 @@ internal class LibraryPanel(private val host: GLSurfaceViewActivity) {
     fun show(
         heading: String, items: List<String>, input: String? = null,
         filter: ((String) -> List<String>)? = null,
+        selection: Int = -1, back: (() -> Unit)? = null,
         choose: (Int, String) -> Unit
     ) {
         close()
@@ -49,12 +50,13 @@ internal class LibraryPanel(private val host: GLSurfaceViewActivity) {
             orientation = LinearLayout.VERTICAL
             setPadding(px(22), px(20), px(22), px(20))
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xff11404a.toInt(), 0xff101d31.toInt(), 0xff070b14.toInt())).apply {
+                LauncherTheme.backdrop()).apply {
                 cornerRadius = px(24).toFloat()
             }
         }
         body.addView(TextView(host).apply {
             text = heading
+            typeface = LauncherTheme.medium
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, px(28).toFloat())
             maxLines = 2
@@ -65,7 +67,7 @@ internal class LibraryPanel(private val host: GLSurfaceViewActivity) {
             EditText(host).apply {
                 setSingleLine(true)
                 setTextColor(Color.WHITE)
-                setHintTextColor(0xffb9c9e2.toInt())
+                setHintTextColor(LauncherTheme.SECONDARY)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, px(21).toFloat())
                 filters = arrayOf(InputFilter.LengthFilter(if (filter == null) 48 else 64))
                 hint = if (filter == null) "Clear to reset" else "Name or package"
@@ -79,6 +81,7 @@ internal class LibraryPanel(private val host: GLSurfaceViewActivity) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val row = super.getView(position, convertView, parent) as TextView
                 if (convertView == null) {
+                    row.typeface = LauncherTheme.medium
                     row.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(20).toFloat())
                     row.setPadding(px(18), 0, px(18), 0)
                     row.setSingleLine(true)
@@ -86,10 +89,10 @@ internal class LibraryPanel(private val host: GLSurfaceViewActivity) {
                     row.layoutParams = android.widget.AbsListView.LayoutParams(-1, px(54))
                     val selected = intArrayOf(android.R.attr.state_selected)
                     row.background = StateListDrawable().apply {
-                        addState(selected, surface(0xff9bf5e2.toInt()))
-                        addState(intArrayOf(), surface(0x662b4059))
+                        addState(selected, surface(LauncherTheme.FOCUS))
+                        addState(intArrayOf(), surface(LauncherTheme.ROW))
                     }
-                    row.setTextColor(ColorStateList(arrayOf(selected, intArrayOf()), intArrayOf(0xff091929.toInt(), Color.WHITE)))
+                    row.setTextColor(ColorStateList(arrayOf(selected, intArrayOf()), intArrayOf(LauncherTheme.FOCUS_INK, Color.WHITE)))
                 }
                 return row
             }
@@ -128,11 +131,22 @@ internal class LibraryPanel(private val host: GLSurfaceViewActivity) {
                 list.setSelection(0)
             }
         })
+        dialog.setOnCancelListener {
+            if (current === dialog) {
+                current = null
+                back?.invoke()
+            }
+        }
         dialog.setOnDismissListener { if (current === dialog) current = null }
         dialog.setContentView(body)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.show()
         dialog.window?.setLayout(px(610), ViewGroup.LayoutParams.WRAP_CONTENT)
-        (field ?: list).requestFocus()
+        if (selection >= 0 && rows.count > 0) {
+            list.requestFocus()
+            list.setSelection(selection.coerceAtMost(rows.count - 1))
+        } else {
+            (field ?: list).requestFocus()
+        }
     }
 }

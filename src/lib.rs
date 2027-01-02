@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,6 @@ pub struct AppEntry {
     pub title_height: i32,
     pub width: i32,
     pub height: i32,
-    pub avg: [f32; 3],
     pub artwork_attempted: bool,
     artwork_last_used: Option<Instant>,
     artwork_required_bytes: usize,
@@ -47,18 +46,20 @@ pub struct UiState {
     pub dock_col: usize,
     pub control_open: bool,
     pub panel_t: f32,
+    pub glass_light: [f32; 2],
     pub control_idx: usize,
+    pub control_tabs: bool,
+    pub nav_focus: bool,
+    pub nav_idx: usize,
     pub hidden: Vec<String>,
     visible: Vec<usize>,
+    last_artwork_window: Option<(usize, usize, Option<usize>)>,
     pub dnd: bool,
-    pub fav_off: f32,
     pub dock_off: f32,
     pub anim_from_row: usize,
     pub anim_from_idx: usize,
     pub anim_started: Option<Instant>,
     pub last_frame: Option<Instant>,
-    pub preview_t: f32,
-    pub last_key: Option<Instant>,
 }
 
 impl Default for UiState {
@@ -69,18 +70,20 @@ impl Default for UiState {
             dock_col: 0,
             control_open: false,
             panel_t: 0.0,
+            glass_light: [-0.46, -0.75],
             control_idx: 0,
+            control_tabs: false,
+            nav_focus: false,
+            nav_idx: 0,
             hidden: Vec::new(),
             visible: Vec::new(),
+            last_artwork_window: None,
             dnd: false,
-            fav_off: 0.0,
             dock_off: 0.0,
             anim_from_row: 0,
             anim_from_idx: 0,
             anim_started: None,
             last_frame: None,
-            preview_t: 1.0,
-            last_key: None,
         }
     }
 }
@@ -92,19 +95,22 @@ static UI: Mutex<UiState> = Mutex::new(UiState {
     dock_col: 0,
     control_open: false,
     panel_t: 0.0,
+    glass_light: [-0.46, -0.75],
     control_idx: 0,
+    control_tabs: false,
+    nav_focus: false,
+    nav_idx: 0,
     hidden: Vec::new(),
     visible: Vec::new(),
+    last_artwork_window: None,
     dnd: false,
-    fav_off: 0.0,
     dock_off: 0.0,
     anim_from_row: 0,
     anim_from_idx: 0,
     anim_started: None,
     last_frame: None,
-    preview_t: 1.0,
-    last_key: None,
 });
+static REDUCE_TRANSPARENCY: AtomicBool = AtomicBool::new(false);
 static WALLPAPER: Mutex<u32> = Mutex::new(0);
 static VIEW: Mutex<(i32, i32)> = Mutex::new((0, 0));
 static CLOCK: Mutex<String> = Mutex::new(String::new());
@@ -232,15 +238,20 @@ fn set_anim(ui: &mut UiState, from_row: usize, from_idx: usize) {
     ui.anim_started = Some(Instant::now());
 }
 
-fn focused_package(apps: &[AppEntry], ui: &UiState) -> Option<String> {
+fn focused_name<'a>(apps: &'a [AppEntry], ui: &UiState) -> Option<&'a str> {
     let index = if ui.row == 0 { ui.fav_col } else { ui.dock_col };
     ui.visible
         .get(index)
         .and_then(|&i| apps.get(i))
-        .map(|app| app.package.clone())
+        .map(|app| app.package.as_str())
+}
+
+fn focused_package(apps: &[AppEntry], ui: &UiState) -> Option<String> {
+    focused_name(apps, ui).map(str::to_owned)
 }
 
 fn rebuild_visible(apps: &[AppEntry], ui: &mut UiState) {
+    ui.last_artwork_window = None;
     ui.visible.clear();
     ui.visible.extend(
         apps.iter()
@@ -496,6 +507,19 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
     })
 }
 
+pub fn reduce_transparency() -> bool {
+    REDUCE_TRANSPARENCY.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nativeReduceTransparency(
+    _env: JNIEnv,
+    _this: JObject,
+    reduced: jboolean,
+) {
+    REDUCE_TRANSPARENCY.store(reduced == 1, Ordering::Relaxed);
+}
+
 pub fn wallpaper_tex() -> u32 {
     WALLPAPER.lock().map_or(0, |t| *t)
 }
@@ -507,16 +531,17 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
     pixels: JByteBuffer,
     width: jint,
     height: jint,
-) {
-    jni_entry(env, "nativeSetWallpaper", (), |env| {
-        if !matches!((width, height), (960, 540)) {
+) -> jboolean {
+    jni_entry(env, "nativeSetWallpaper", 0, |env| {
+        if !matches!((width, height), (1280, 720) | (1920, 1080)) {
             return Err("invalid wallpaper dimensions".into());
         }
-        let data = artwork_pixels(env, &pixels, (960 * 540 * 4) as usize)?.to_vec();
+        // GLES copies client pixels synchronously; the worker publishes an immutable buffer.
+        let data = artwork_pixels(env, &pixels, width as usize * height as usize * 2)?;
         if !render::ensure_gl() {
             return Err("OpenGL not ready".into());
         }
-        let tex = render::upload_texture(&data, width, height);
+        let tex = render::upload_wallpaper(data, width, height);
         if tex == 0 {
             return Err("wallpaper upload failed".into());
         }
@@ -527,7 +552,7 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
             std::mem::replace(&mut *w, tex)
         };
         render::delete_texture(old);
-        Ok(())
+        Ok(1)
     })
 }
 
@@ -549,7 +574,6 @@ fn replace_apps(apps: &mut Vec<AppEntry>, ui: &mut UiState, infos: Vec<AppInfo>)
             title_height: 0,
             width: 0,
             height: 0,
-            avg: [0.05, 0.08, 0.12],
             artwork_attempted: false,
             artwork_last_used: None,
             artwork_required_bytes: 0,
@@ -609,28 +633,40 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
 pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nativeNextArtwork(
     env: JNIEnv,
     _this: JObject,
+    trim: jboolean,
 ) -> jstring {
     jni_entry(env, "nativeNextArtwork", ptr::null_mut(), |env| {
         let mut apps = APPS.lock().map_err(|_| "app state unavailable")?;
-        let ui = UI.lock().map_err(|_| "UI state unavailable")?;
-        let protected = &ui.visible[render::visible_tiles(ui.visible.len(), ui.dock_off)];
+        let mut ui = UI.lock().map_err(|_| "UI state unavailable")?;
+        let window = render::visible_tiles(ui.visible.len(), ui.dock_off);
         let focus = ui
             .visible
             .get(if ui.row == 0 { ui.fav_col } else { ui.dock_col })
             .copied();
+        let key = (window.start, window.end, focus);
+        let window_changed = ui.last_artwork_window.replace(key) != Some(key);
+        let protected = &ui.visible[window];
         let now = Instant::now();
-        for (i, app) in apps.iter_mut().enumerate() {
-            if app.artwork_attempted
-                && app.artwork_bytes() == 0
-                && Some(i) != focus
-                && protected.binary_search(&i).is_err()
-            {
-                reset_artwork_attempt(app);
+        if window_changed {
+            for (i, app) in apps.iter_mut().enumerate() {
+                if app.artwork_attempted
+                    && app.artwork_bytes() == 0
+                    && Some(i) != focus
+                    && protected.binary_search(&i).is_err()
+                {
+                    reset_artwork_attempt(app);
+                }
             }
         }
         touch_artwork(&mut apps, protected, focus, now);
         let budget = ARTWORK_BUDGET.load(Ordering::Relaxed);
-        let removed = make_artwork_room(&mut apps, protected, focus, budget, 0);
+        // Upload already enforces capacity. Recheck the entire cache only on a
+        // pressure event, or once when new tiles become eligible for eviction.
+        let removed = if trim != 0 || window_changed {
+            make_artwork_room(&mut apps, protected, focus, budget, 0)
+        } else {
+            Vec::new()
+        };
         let available = budget.saturating_sub(protected_bytes(&apps, protected, focus));
         let candidates = focus
             .into_iter()
@@ -758,24 +794,6 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
             render::delete_texture(tex);
         }
 
-        let avg = {
-            let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
-            for px in icon.as_chunks::<4>().0.iter().step_by(37) {
-                r += px[0] as u64;
-                g += px[1] as u64;
-                b += px[2] as u64;
-                n += 1;
-            }
-            if n > 0 {
-                [
-                    r as f32 / n as f32 / 255.0,
-                    g as f32 / n as f32 / 255.0,
-                    b as f32 / n as f32 / 255.0,
-                ]
-            } else {
-                [0.05, 0.08, 0.12]
-            }
-        };
         // Only the render thread mutates app indices or GL objects.
         // Do not hold the app lock during a driver upload.
         let upload = (|| -> BoundaryResult<(u32, u32)> {
@@ -815,7 +833,6 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
                     (app.width, app.height) = (width, height);
                 }
                 (app.title_width, app.title_height) = (title_width, title_height);
-                app.avg = avg;
                 app.artwork_last_used = Some(Instant::now());
                 artwork_succeeded(app);
                 drop(apps);
@@ -903,7 +920,7 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         let value = java_string(env, &value, 32)?;
         if !value
             .bytes()
-            .all(|c| c.is_ascii_digit() || b": AMP".contains(&c))
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || b": ,|".contains(&c))
         {
             return Err("invalid clock text".into());
         }
@@ -917,20 +934,37 @@ fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<S
     clamp_cols(ui, count);
 
     if ui.control_open {
+        let section = render::control_section(ui.control_idx);
+        let items = render::CONTROL_GROUPS[section].1;
+        let pos = items.iter().position(|&i| i == ui.control_idx).unwrap_or(0);
+        let section_count = render::CONTROL_GROUPS.len();
         match direction {
-            0 => {
-                let old = ui.control_idx;
-                ui.control_idx =
-                    (ui.control_idx + render::CONTROLS.len() - 1) % render::CONTROLS.len();
-                set_anim(ui, 2, old);
+            0 if !ui.control_tabs => {
+                if pos >= 2 {
+                    ui.control_idx = items[pos - 2];
+                } else {
+                    ui.control_tabs = true;
+                }
             }
-            1 => {
-                let old = ui.control_idx;
-                ui.control_idx = (ui.control_idx + 1) % render::CONTROLS.len();
-                set_anim(ui, 2, old);
+            1 | 4 if ui.control_tabs => ui.control_tabs = false,
+            1 if pos / 2 + 1 < items.len().div_ceil(2) => {
+                ui.control_idx = items[(pos + 2).min(items.len() - 1)];
             }
+            2 | 3 if ui.control_tabs => {
+                let next = if direction == 2 {
+                    (section + section_count - 1) % section_count
+                } else {
+                    (section + 1) % section_count
+                };
+                ui.control_idx = render::CONTROL_GROUPS[next].1[0];
+            }
+            2 if pos % 2 > 0 => ui.control_idx = items[pos - 1],
+            3 if pos % 2 == 0 && pos + 1 < items.len() => ui.control_idx = items[pos + 1],
             4 => {
                 let idx = ui.control_idx;
+                if idx == 6 && focused_package(apps, ui).is_none() {
+                    return None;
+                }
                 let mut action = render::CONTROLS[idx].0.to_string();
                 match action.as_str() {
                     "__manage__" => {
@@ -958,11 +992,47 @@ fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<S
                 }
                 result = Some(action);
             }
+            5 if !ui.control_tabs => ui.control_tabs = true,
             5..=7 => {
                 ui.control_open = false;
             }
             8 => {
                 ui.control_open = false;
+                ui.nav_focus = false;
+                ui.row = 0;
+                ui.fav_col = 0;
+                ui.dock_col = 0;
+            }
+            _ => {}
+        }
+    } else if ui.nav_focus {
+        match direction {
+            1 | 5 => ui.nav_focus = false,
+            2 => ui.nav_idx = ui.nav_idx.saturating_sub(1),
+            3 => ui.nav_idx = (ui.nav_idx + 1).min(render::NAV_LABELS.len()),
+            4 => match ui.nav_idx {
+                0 => {
+                    ui.row = 0;
+                    ui.nav_focus = false;
+                }
+                1 if count > HOME_COLUMNS => {
+                    ui.row = 1;
+                    if ui.dock_col < HOME_COLUMNS {
+                        ui.dock_col = (HOME_COLUMNS + ui.fav_col).min(count - 1);
+                    }
+                    ui.nav_focus = false;
+                }
+                1 | 2 => result = Some("__library__".to_string()),
+                3 => result = Some("__search__".to_string()),
+                4 => result = Some("__settings__".to_string()),
+                _ => {}
+            },
+            6 | 7 => {
+                ui.control_open = true;
+                ui.control_tabs = false;
+            }
+            8 => {
+                ui.nav_focus = false;
                 ui.row = 0;
                 ui.fav_col = 0;
                 ui.dock_col = 0;
@@ -983,6 +1053,9 @@ fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<S
                     } else {
                         ui.dock_col -= HOME_COLUMNS;
                     }
+                } else {
+                    ui.nav_idx = ui.row;
+                    ui.nav_focus = true;
                 }
             }
             1 => {
@@ -1036,8 +1109,7 @@ fn handle_dpad(apps: &[AppEntry], ui: &mut UiState, direction: jint) -> Option<S
             }
             6 | 7 => {
                 ui.control_open = true;
-                ui.control_idx = 0;
-                set_anim(ui, 2, 0);
+                ui.control_tabs = false;
             }
             8 => {
                 {
@@ -1075,10 +1147,28 @@ pub extern "system" fn Java_com_example_firetvlauncher_GLSurfaceViewActivity_nat
         let result = {
             let apps = APPS.lock().map_err(|_| "app state unavailable")?;
             let mut ui = UI.lock().map_err(|_| "UI state unavailable")?;
-            ui.last_key = Some(Instant::now());
-            let previous = (ui.row, ui.fav_col, ui.dock_col, ui.control_idx);
+            let previous = (
+                ui.row,
+                ui.fav_col,
+                ui.dock_col,
+                ui.control_idx,
+                ui.control_tabs,
+                ui.nav_focus,
+                ui.nav_idx,
+            );
             let result = handle_dpad(&apps, &mut ui, direction);
-            if direction <= 3 && previous == (ui.row, ui.fav_col, ui.dock_col, ui.control_idx) {
+            if direction <= 3
+                && previous
+                    == (
+                        ui.row,
+                        ui.fav_col,
+                        ui.dock_col,
+                        ui.control_idx,
+                        ui.control_tabs,
+                        ui.nav_focus,
+                        ui.nav_idx,
+                    )
+            {
                 // No action and no movement: Kotlin can skip requesting a frame.
                 return Ok(ptr::null_mut());
             }
@@ -1116,7 +1206,6 @@ mod tests {
             title_height: 0,
             width: 0,
             height: 0,
-            avg: [0.05, 0.08, 0.12],
             artwork_attempted: false,
             artwork_last_used: None,
             artwork_required_bytes: 0,
@@ -1310,8 +1399,10 @@ mod tests {
         let apps = vec![app("one")];
         let mut ui = UiState::default();
         rebuild_visible(&apps, &mut ui);
-        handle_dpad(&apps, &mut ui, 6);
-        handle_dpad(&apps, &mut ui, 0);
+        // Open App Actions, move to its tab, select Launcher, then enter the grid.
+        for direction in [6, 0, 3, 1] {
+            handle_dpad(&apps, &mut ui, direction);
+        }
         assert_eq!(
             handle_dpad(&apps, &mut ui, 4).as_deref(),
             Some("__settings__")
@@ -1323,7 +1414,42 @@ mod tests {
             Some("__settings__")
         );
         handle_dpad(&apps, &mut ui, 5);
+        assert!(ui.control_open && ui.control_tabs);
+        handle_dpad(&apps, &mut ui, 5);
         assert!(!ui.control_open);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn navigation_enters_apps_and_restores_tab_focus_after_menu() {
+        let apps: Vec<AppEntry> = (0..10).map(|i| app(&format!("app{i}"))).collect();
+        let mut ui = UiState::default();
+        rebuild_visible(&apps, &mut ui);
+        for key in [0, 3, 4] {
+            handle_dpad(&apps, &mut ui, key);
+        }
+        assert!(!ui.nav_focus);
+        assert_eq!(focused_package(&apps, &ui).as_deref(), Some("app6"));
+        for key in [0, 0, 3, 3, 6, 5, 5] {
+            handle_dpad(&apps, &mut ui, key);
+        }
+        assert!(ui.nav_focus && !ui.control_open);
+        assert_eq!(
+            handle_dpad(&apps, &mut ui, 4).as_deref(),
+            Some("__library__")
+        );
+        handle_dpad(&apps, &mut ui, 1);
+        assert_eq!(handle_dpad(&apps, &mut ui, 4).as_deref(), Some("app0"));
+    }
+
+    #[test]
+    fn control_groups_keep_every_existing_action_reachable() {
+        let mut ids: Vec<_> = render::CONTROL_GROUPS
+            .iter()
+            .flat_map(|(_, items)| items.iter().copied())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (0..render::CONTROLS.len()).collect::<Vec<_>>());
     }
 
     #[test]

@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
@@ -30,8 +32,8 @@ internal class ArtworkStaging(compact: Boolean) {
     val width = if (compact) 192 else 256
     val height = if (compact) 108 else 144
     val icon: ByteBuffer = ByteBuffer.allocateDirect(width * height * 4)
-    val title: ByteBuffer = ByteBuffer.allocateDirect(768 * 56)
-    val strip = IntArray(768 * 8)
+    val title: ByteBuffer = ByteBuffer.allocateDirect(336 * 56)
+    val strip = IntArray(400 * 8)
 }
 
 object AppQuery {
@@ -119,7 +121,7 @@ object AppQuery {
         }
     }
 
-    private fun rgba(bitmap: Bitmap, pixels: IntArray, destination: ByteBuffer) {
+    internal fun rgba(bitmap: Bitmap, pixels: IntArray, destination: ByteBuffer) {
         destination.clear()
         for (y in 0 until bitmap.height step 8) {
             val rows = minOf(8, bitmap.height - y)
@@ -130,19 +132,25 @@ object AppQuery {
         destination.flip()
     }
 
+    @Suppress("DEPRECATION") // StaticLayout.Builder requires API 23; Fire OS 5 is API 22.
     private fun title(label: String, staging: ArtworkStaging): Triple<ByteBuffer?, Int, Int> {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 40f
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            textSize = 44f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
-        val text = TextUtils.ellipsize(label, paint, 760f, TextUtils.TruncateAt.END).toString()
-        val width = (ceil(paint.measureText(text)).toInt() + 8).coerceIn(1, 768)
+        val text = TextUtils.ellipsize(label, paint, 328f, TextUtils.TruncateAt.END).toString()
+        val width = (ceil(paint.measureText(text)).toInt() + 8).coerceIn(8, 336)
         val height = 56
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             val baseline = (height - paint.fontMetrics.ascent - paint.fontMetrics.descent) / 2f
-            Canvas(bitmap).drawText(text, 4f, baseline, paint)
+            // Android lays out the complete line, including mixed direction runs.
+            val layout = StaticLayout(text, paint, (width - 8).coerceAtLeast(1), Layout.Alignment.ALIGN_NORMAL, 1f, 0f, false)
+            Canvas(bitmap).apply {
+                translate(4f, baseline - layout.getLineBaseline(0))
+                layout.draw(this)
+            }
             staging.title.clear()
             for (y in 0 until height step 8) {
                 bitmap.getPixels(staging.strip, 0, width, 0, y, width, 8)
@@ -165,12 +173,7 @@ object AppQuery {
             if (drawable != null) {
                 val sourceWidth = drawable.intrinsicWidth.coerceAtLeast(1)
                 val sourceHeight = drawable.intrinsicHeight.coerceAtLeast(1)
-                val scale = minOf(width.toFloat() / sourceWidth, height.toFloat() / sourceHeight)
-                val drawWidth = if (isBanner) width else (sourceWidth * scale).toInt().coerceAtLeast(1)
-                val drawHeight = if (isBanner) height else (sourceHeight * scale).toInt().coerceAtLeast(1)
-                val left = (width - drawWidth) / 2
-                val top = (height - drawHeight) / 2
-                drawable.setBounds(left, top, left + drawWidth, top + drawHeight)
+                drawable.setBounds(ArtworkGeometry.bounds(sourceWidth, sourceHeight, width, height, crop = isBanner))
                 drawable.draw(canvas)
             }
             rgba(bitmap, staging.strip, staging.icon)

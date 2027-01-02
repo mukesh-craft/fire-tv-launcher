@@ -10,12 +10,16 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.util.Log
@@ -53,13 +57,14 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private external fun nativeOnDpad(direction: Int, pressed: Boolean): String?
     private external fun nativeRenderFrame(): Int
     private external fun nativeSetClock(value: String)
+    private external fun nativeReduceTransparency(reduced: Boolean)
     private external fun nativeOnSurfaceCreated()
     private external fun nativeSetFont(buffer: ByteBuffer): Boolean
     @Volatile private var uiFont: ByteBuffer? = null
     private var fontAttempted = false
     private external fun nativeSetHidden(value: String)
     private external fun nativeSetDnd(enabled: Boolean)
-    private external fun nativeNextArtwork(): String?
+    private external fun nativeNextArtwork(trim: Boolean): String?
     private external fun nativeSetArtwork(
         packageName: String, bytes: ByteBuffer?, width: Int, height: Int,
         titleBytes: ByteBuffer?, titleWidth: Int, titleHeight: Int
@@ -67,9 +72,20 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     private external fun nativeClearArtwork()
     private external fun nativeInvalidateArtwork(packageName: String)
     private external fun nativeSetArtworkBudget(bytes: Int)
-    private external fun nativeSetWallpaper(pixels: ByteBuffer, width: Int, height: Int)
-    @Volatile private var wallpaperPixels: ByteBuffer? = null
-    @Volatile private var wallpaperAttempted = false
+    private external fun nativeSetWallpaper(pixels: ByteBuffer, width: Int, height: Int): Boolean
+    private data class WallpaperPixels(val buffer: ByteBuffer, val width: Int, val height: Int)
+    private val wallpaperPixels = AtomicReference<WallpaperPixels?>(null)
+    private val wallpaperLoading = AtomicBoolean(false)
+    private var wallpaperRequested = false // GL thread, reset for each EGL context
+    private var wallpaperCompact: Boolean? = null
+    private val wallpaperUpload = WallpaperUpload()
+    // Independent of the catalog and tile queue so decoding a photo cannot delay app discovery.
+    private val wallpaperLoader = ThreadPoolExecutor(1, 1, 3L, TimeUnit.SECONDS, ArrayBlockingQueue(1)) { task ->
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            task.run()
+        }, "launcher-wallpaper")
+    }.apply { allowCoreThreadTimeOut(true) }
 
     private lateinit var glView: GLSurfaceView
     private val handler = Handler(Looper.getMainLooper())
@@ -250,7 +266,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         } catch (e: RejectedExecutionException) {
             artworkLoading.set(false)
             if (!destroyed && resumed) {
-                Log.w("FireTvLauncher", "Artwork queue busy; retrying", e)
+                    Log.w("FireTvLauncher", "Artwork queue busy; retrying", e)
                 scheduleArtworkWake(150L)
             }
         }
@@ -272,7 +288,14 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun updateClock() {
         val pattern = if (preferences.getBoolean(FireTvSettings.CLOCK_24H, false)) "HH:mm" else "h:mm a"
-        nativeSetClock(SimpleDateFormat(pattern, Locale.US).format(Date()).uppercase(Locale.US))
+        val date = Date()
+        val time = SimpleDateFormat(pattern, Locale.US).format(date)
+        val day = SimpleDateFormat("EEE, MMM d", Locale.US).format(date)
+        nativeSetClock("$time|$day".uppercase(Locale.US))
+    }
+
+    private val wallpaperRetry = Runnable {
+        if (resumed && !destroyed && !fallbackActive.get()) glView.requestRender()
     }
 
     private val clockTick = object : Runnable {
@@ -286,28 +309,91 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         }
     }
 
-    private fun loadWallpaperPixels(): ByteBuffer? {
-        return try {
-            val path = "/storage/emulated/0/Pictures/Glass/background.jpg"
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 720) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val decoded = BitmapFactory.decodeFile(path, opts) ?: return null
-            val scaled = Bitmap.createScaledBitmap(decoded, 960, 540, true)
-            if (scaled !== decoded) decoded.recycle()
-            val pixels = IntArray(960 * 540)
-            scaled.getPixels(pixels, 0, 960, 0, 0, 960, 540)
-            scaled.recycle()
-            val buffer = ByteBuffer.allocateDirect(960 * 540 * 4)
-            for (argb in pixels) buffer.putInt(Integer.rotateLeft(argb, 8))
-            buffer.flip()
-            buffer
-        } catch (e: Exception) {
-            Log.w("FireTvLauncher", "No custom wallpaper loaded", e)
+    private fun readCustomWallpaper(width: Int, height: Int): Bitmap? {
+        val path = "/storage/emulated/0/Pictures/Glass/background.jpg"
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth !in 1..16384 || bounds.outHeight !in 1..16384) return null
+        var sample = 1
+        while (bounds.outWidth / sample > width || bounds.outHeight / sample > height) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeFile(path, options)
+    }
+
+    private fun loadWallpaperPixels(compact: Boolean): WallpaperPixels? {
+        val width = if (compact) 1280 else 1920
+        val height = if (compact) 720 else 1080
+        val custom = try {
+            readCustomWallpaper(width, height)
+        } catch (e: RuntimeException) {
+            Log.w("FireTvLauncher", "Using the bundled wallpaper", e)
             null
+        }
+        val decoded = custom ?: BitmapFactory.decodeResource(resources,
+            if (compact) R.drawable.night_lake_compact else R.drawable.night_lake,
+            BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565; inScaled = false }
+        ) ?: return null
+        val target = try {
+            if (decoded.width == width && decoded.height == height &&
+                decoded.config == Bitmap.Config.RGB_565 && decoded.rowBytes == width * 2) {
+                decoded
+            } else {
+                Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565).also {
+                    try {
+                        Canvas(it).apply {
+                            drawColor(Color.BLACK)
+                            drawBitmap(decoded, null,
+                                ArtworkGeometry.bounds(decoded.width, decoded.height, width, height, crop = true),
+                                Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG))
+                        }
+                    } catch (failure: Throwable) {
+                        it.recycle()
+                        throw failure
+                    }
+                }
+            }
+        } catch (failure: Throwable) {
+            decoded.recycle()
+            throw failure
+        }
+        if (target !== decoded) decoded.recycle()
+        try {
+            if (target.rowBytes != width * 2) return null
+            val buffer = ByteBuffer.allocateDirect(width * height * 2)
+            target.copyPixelsToBuffer(buffer)
+            buffer.flip()
+            return WallpaperPixels(buffer, width, height)
+        } finally {
+            target.recycle()
+        }
+    }
+
+    private fun requestWallpaper(compact: Boolean) {
+        if (wallpaperRequested || destroyed) return
+        if (wallpaperPixels.get() != null) {
+            wallpaperRequested = true
+            return
+        }
+        if (!wallpaperLoading.compareAndSet(false, true)) return
+        wallpaperRequested = true
+        try {
+            wallpaperLoader.execute {
+                try {
+                    val pixels = loadWallpaperPixels(compact)
+                    if (!destroyed && !fallbackActive.get()) {
+                        wallpaperPixels.set(pixels)
+                    }
+                } catch (e: RuntimeException) {
+                    Log.w("FireTvLauncher", "Wallpaper unavailable", e)
+                } catch (e: OutOfMemoryError) {
+                    Log.w("FireTvLauncher", "Wallpaper memory unavailable", e)
+                } finally {
+                    wallpaperLoading.set(false)
+                    if (resumed && !destroyed && !fallbackActive.get()) glView.requestRender()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            wallpaperLoading.set(false)
         }
     }
 
@@ -322,6 +408,8 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         syncHiddenApps()
         glView = GLSurfaceView(this)
         glView.setEGLContextClientVersion(2)
+        // This renderer draws in layer order; it needs neither depth nor stencil.
+        glView.setEGLConfigChooser(8, 8, 8, 0, 0, 0)
         glView.setRenderer(this)
         glView.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         glView.isFocusable = true
@@ -332,14 +420,13 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         appLoader.execute {
             try {
                 uiFont = AppQuery.uiFont()
-                wallpaperPixels = loadWallpaperPixels()
-                if (resumed && !destroyed) glView.requestRender()
                 if (resumed && !destroyed) glView.requestRender()
             } catch (e: RuntimeException) {
                 Log.w("FireTvLauncher", "Using fallback font", e)
             } catch (e: OutOfMemoryError) {
                 Log.w("FireTvLauncher", "Using fallback font under pressure", e)
             }
+
         }
         try {
             updateClock()
@@ -365,9 +452,12 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         destroyed = true
         panel.close()
         handler.removeCallbacks(clockTick)
+        handler.removeCallbacks(wallpaperRetry)
         handler.removeCallbacks(retryWake)
         handler.removeCallbacks(refreshAfterChanges)
         appLoader.shutdownNow()
+        wallpaperLoader.shutdownNow()
+        wallpaperPixels.set(null)
         super.onDestroy()
     }
 
@@ -375,6 +465,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         super.onResume()
         resumed = true
         syncArtworkBudget()
+        nativeReduceTransparency(preferences.getBoolean(FireTvSettings.REDUCE_TRANSPARENCY, false))
         glView.onResume()
         handler.removeCallbacks(clockTick)
         handler.post(clockTick)
@@ -414,6 +505,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             dndReceiverRegistered = false
         }
         glView.onPause()
+        handler.removeCallbacks(wallpaperRetry)
         // The renderer has stopped reading. A decoder still running will see
         // the changed generation and release its own reservation on completion.
         synchronized(pendingArtwork) {
@@ -458,12 +550,16 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         nativeOnSurfaceCreated()
         fontAttempted = false
-        wallpaperAttempted = false
+        wallpaperUpload.reset()
+        wallpaperRequested = false
+        wallpaperCompact = null
+        handler.removeCallbacks(wallpaperRetry)
         renderedApps = null
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         nativeOnResize(width, height)
+        if (width > 0 && height > 0) wallpaperCompact = compactArtwork || height <= 720 || width <= 1280
     }
 
     private fun activateFallback() {
@@ -489,7 +585,9 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         if (invalidateArtwork.getAndSet(false)) {
             nativeClearArtwork()
         }
-        while (true) nativeInvalidateArtwork(invalidatedPackages.poll() ?: break)
+        while (true) {
+            nativeInvalidateArtwork(invalidatedPackages.poll() ?: break)
+        }
         pendingArtwork.getAndSet(null)?.let { result ->
             val art = result.artwork
             val currentApp = appSnapshot.get()?.byPackage?.get(result.app.packageName)
@@ -501,9 +599,16 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
             }
             artworkLoading.set(false)
         }
-        if (!wallpaperAttempted) {
-            wallpaperAttempted = true
-            wallpaperPixels?.let { nativeSetWallpaper(it, 960, 540); glView.requestRender() }
+        wallpaperCompact?.let(::requestWallpaper)
+        val previousRetry = wallpaperUpload.retryAt
+        wallpaperPixels.get()?.let { pixels ->
+            if (wallpaperUpload.attempt(pixels.buffer, SystemClock.uptimeMillis()) {
+                nativeSetWallpaper(it, pixels.width, pixels.height)
+            }) wallpaperPixels.compareAndSet(pixels, null)
+        }
+        if (previousRetry != wallpaperUpload.retryAt) {
+            handler.removeCallbacks(wallpaperRetry)
+            if (wallpaperUpload.retryAt > 0L) handler.postAtTime(wallpaperRetry, wallpaperUpload.retryAt)
         }
         if (!fontAttempted) uiFont?.let {
             fontAttempted = true
@@ -519,7 +624,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         // scans and package string creation while the worker is busy.
         val trimming = trimPending.getAndSet(false)
         if (artworkLoading.get() && !trimming) return
-        val packageName = nativeNextArtwork()
+        val packageName = nativeNextArtwork(trimming)
         if (artworkLoading.get()) return
         if (packageName?.startsWith("__retry__:") == true) {
             val delay = packageName.substringAfter(':').toLongOrNull()?.coerceIn(1L, 1000L) ?: 500L
@@ -527,6 +632,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         } else if (packageName != null && artworkLoading.compareAndSet(false, true)) {
             loadArtwork(packageName)
         }
+
     }
 
     private fun message(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
@@ -572,40 +678,49 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         redraw()
     }
 
-    private fun browse(title: String, apps: List<AppInfo>, restore: Boolean = false) {
-        panel.show(title, apps.map { it.label }) { i, _ ->
+    private fun browse(
+        title: String, apps: List<AppInfo>, restore: Boolean = false,
+        selection: Int = 0, back: (() -> Unit)? = null
+    ) {
+        panel.show(title, apps.map { it.label }, selection = selection, back = back) { i, _ ->
             val pkg = apps[i].packageName
-            if (restore) setHidden(pkg, false) else options(pkg)
+            if (restore) setHidden(pkg, false)
+            else options(pkg) { browse(title, apps, selection = i, back = back) }
         }
     }
 
-    private fun showLibrary() {
+    private fun showLibrary(selection: Int = 0) {
         val visible = visibleApps()
         val excluded = hidden()
         val categories = visible.mapNotNull { library.categories[it.packageName] }.distinct().sorted()
         val entries = listOf("Search apps", "All apps", "Recently opened", "Pinned", "Restore a hidden app")
-        panel.show("Library", entries + categories.map { "Category: $it" }) { i, _ ->
+        panel.show("Library", entries + categories.map { "Category: $it" }, selection = selection) { i, _ ->
+            val back = { showLibrary(i) }
             when (i) {
-                0 -> search()
-                1 -> browse("All apps", visible)
-                2 -> browse("Recently opened", library.recentApps(visible))
-                3 -> browse("Pinned", visible.filter { it.packageName in library.pinned })
-                4 -> browse("Select to restore", appSnapshot.get()?.apps.orEmpty().filter { it.packageName in excluded }, true)
+                0 -> search(back = back)
+                1 -> browse("All apps", visible, back = back)
+                2 -> browse("Recently opened", library.recentApps(visible), back = back)
+                3 -> browse("Pinned", visible.filter { it.packageName in library.pinned }, back = back)
+                4 -> browse("Select to restore", appSnapshot.get()?.apps.orEmpty().filter { it.packageName in excluded }, true, back = back)
                 else -> {
                     val category = categories[i - entries.size]
-                    browse(category, visible.filter { library.categories[it.packageName] == category })
+                    browse(category, visible.filter { library.categories[it.packageName] == category }, back = back)
                 }
             }
         }
     }
 
-    private fun search() {
+    private fun search(query: String = "", selection: Int = -1, back: (() -> Unit)? = null) {
         val visible = visibleApps()
-        var results = visible
-        panel.show("Search apps", visible.map { it.label }, "", { query ->
-            results = AppLibrary.search(visible, query)
+        var results = AppLibrary.search(visible, query)
+        panel.show("Search apps", results.map { it.label }, query, { text ->
+            results = AppLibrary.search(visible, text)
             results.map { it.label }
-        }) { index, _ -> results.getOrNull(index)?.let { options(it.packageName) } }
+        }, selection = selection, back = back) { index, text ->
+            results.getOrNull(index)?.let { app ->
+                options(app.packageName) { search(text, index, back) }
+            }
+        }
     }
 
     private fun editText(title: String, initial: String?, change: (String) -> AppLibrary) {
@@ -615,7 +730,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         }
     }
 
-    private fun options(pkg: String) {
+    private fun options(pkg: String, back: (() -> Unit)? = null) {
         val app = appSnapshot.get()?.byPackage?.get(pkg)
         if (app == null || pkg in hidden()) {
             message("App no longer available")
@@ -639,7 +754,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
         if (picker.resolveActivity(packageManager) != null) actions["Choose artwork"] = { pickArtwork(pkg, picker) }
         if (CustomArtwork.exists(this, pkg)) actions["Reset artwork"] = { updateArtwork(pkg, null) }
-        panel.show(app.label, actions.keys.toList()) { index, _ -> actions.values.elementAt(index)() }
+        panel.show(app.label, actions.keys.toList(), back = back) { index, _ -> actions.values.elementAt(index)() }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -743,6 +858,7 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
         }
         when (result) {
             "__library__" -> showLibrary()
+            "__apps__" -> browse("All apps", visibleApps())
             "__search__" -> search()
             "__exit__" -> moveTaskToBack(true)
             "__power__" -> {
@@ -788,7 +904,9 @@ class GLSurfaceViewActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_SEARCH) {
-            if (event.repeatCount == 0) search()
+            if (event.repeatCount == 0) {
+                search()
+            }
             return true
         }
         if (fallbackActive.get()) {

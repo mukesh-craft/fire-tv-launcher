@@ -1,53 +1,59 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-labelledby="title description">
-  <title id="title">Fire TV Launcher home screen mockup</title>
-  <desc id="description">A landscape TV launcher with an artwork backdrop, a clock, a six-app dock and a partially visible next row. A bright border around Cinema marks the remote focus.</desc>
+  <title id="title">Fire TV Launcher home design preview</title>
+  <desc id="description">A TV launcher with a top navigation bar, clock and settings pill, fixed landscape wallpaper and six app favorites. The bright outline identifies the focused app.</desc>
   <metadata>coderabbit-ai-generated:v1</metadata>
   <defs>
-    <linearGradient id="backdrop" x2="1" y2="1">
-      <stop stop-color="#24254d"/>
-      <stop offset=".55" stop-color="#30224c"/>
-      <stop offset="1" stop-color="#121520"/>
+    <radialGradient id="background" cx=".78" cy=".27" r=".8">
+      <stop stop-color="#345569"/>
+      <stop offset=".56" stop-color="#1d2e4a"/>
+      <stop offset="1" stop-color="#0a1322"/>
+    </radialGradient>
+    <linearGradient id="shelf" x2="0" y2="1">
+      <stop stop-color="#5b7689"/>
+      <stop offset=".08" stop-color="#273b53"/>
+      <stop offset=".86" stop-color="#17283c"/>
+      <stop offset="1" stop-color="#42556e"/>
     </linearGradient>
-    <linearGradient id="fade" x2="0" y2="1">
-      <stop stop-color="#0b0e16" stop-opacity="0"/>
-      <stop offset="1" stop-color="#0b0e16"/>
+    <linearGradient id="shade" x2="0" y2="1">
+      <stop stop-color="#061022" stop-opacity=".18"/>
+      <stop offset=".5" stop-color="#061022" stop-opacity="0"/>
+      <stop offset="1" stop-color="#061022" stop-opacity=".34"/>
     </linearGradient>
-    <linearGradient id="cinema" x2="1" y2="1">
-      <stop stop-color="#6b4eae"/>
-      <stop offset="1" stop-color="#302754"/>
-    </linearGradient>
-    <clipPath id="screen"><rect width="960" height="540" rx="22"/></clipPath>
   </defs>
-  <g clip-path="url(#screen)" font-family="system-ui, sans-serif" fill="#f4f5ff">
-    <rect width="960" height="540" fill="url(#backdrop)"/>
-    <circle cx="746" cy="100" r="55" fill="#dcb5ff" opacity=".61"/>
-    <path d="M300 414 574 228 639 270 737 170 952 343 960 540H0Z" fill="#5a4679"/>
-    <path d="M218 428 500 326 575 359 798 248 960 371V540H0Z" fill="#322951"/>
-    <path d="M0 459 278 354 416 395 694 326 960 432V540H0Z" fill="#21233c"/>
-    <rect width="960" height="540" fill="url(#fade)"/>
-    <rect x="844" y="24" width="88" height="32" rx="16" fill="#171924" stroke="#746982"/>
-    <text x="888" y="44" text-anchor="middle" font-size="13" font-weight="600">9:41 AM</text>
-    <rect x="20" y="392" width="914" height="114" rx="25.5" fill="#1c1e2a" fill-opacity=".65" stroke="#777080" stroke-opacity=".4"/>
-    <g text-anchor="middle" font-size="16" font-weight="650" stroke="#ffffff" stroke-opacity=".16">
-      <rect x="193" y="410.75" width="125" height="75.5" rx="13.5" fill="#225357"/>
-      <rect x="341.5" y="410.75" width="125" height="75.5" rx="13.5" fill="#343c75"/>
-      <rect x="490" y="410.75" width="125" height="75.5" rx="13.5" fill="#722f47"/>
-      <rect x="638.5" y="410.75" width="125" height="75.5" rx="13.5" fill="#254765"/>
-      <rect x="787" y="410.75" width="125" height="75.5" rx="13.5" fill="#524532"/>
-      <g stroke="none">
-        <text x="255.5" y="454">Music</text><text x="404" y="454">Photos</text>
-        <text x="552.5" y="454">Live TV</text><text x="701" y="454">Library</text><text x="849.5" y="454">Radio</text>
-      </g>
+  <g font-family="sans-serif" fill="#f9fdff">
+    <rect width="960" height="540" fill="url(#background)"/>
+    <path d="M0 393l182-86 113 46 213-115 87 100 83-61 282 133v130H0Z" fill="#13233a"/>
+    <rect width="960" height="540" fill="url(#shade)"/>
+    <g font-size="14" text-anchor="middle">
+      <rect x="40" y="30" width="340" height="32" rx="16" fill="url(#shelf)" stroke="#7393a7"/>
+      <rect x="46" y="33.5" width="82" height="25" rx="12.5" fill="#dcefff" opacity=".24"/>
+      <text x="87" y="51">Home</text>
+      <text x="169" y="51">Apps</text>
+      <text x="251" y="51">Library</text>
+      <text x="333" y="51">Search</text>
+      <rect x="814" y="30" width="106" height="32" rx="16" fill="url(#shelf)" stroke="#7393a7"/>
+      <text x="857" y="51">9:41 AM</text>
+      <path d="M894 41h13m-13 5h13m-13 5h13m-10-12v4m7 0v5m-6 1v4" fill="none" stroke="#f9fdff" stroke-linecap="round"/>
     </g>
-    <rect x="32" y="403.2" width="150" height="90.6" rx="16" fill="url(#cinema)" stroke="#eee8ff" stroke-opacity=".7" stroke-width="2"/>
-    <text x="107" y="454" text-anchor="middle" font-size="16" font-weight="700">Cinema</text>
-    <g opacity=".8">
-      <rect x="44.5" y="526" width="125" height="75.5" rx="13.5" fill="#44405c"/>
-      <rect x="193" y="526" width="125" height="75.5" rx="13.5" fill="#354254"/>
-      <rect x="341.5" y="526" width="125" height="75.5" rx="13.5" fill="#49436d"/>
-      <rect x="490" y="526" width="125" height="75.5" rx="13.5" fill="#24504c"/>
-      <rect x="638.5" y="526" width="125" height="75.5" rx="13.5" fill="#692f4b"/>
-      <rect x="787" y="526" width="125" height="75.5" rx="13.5" fill="#344f68"/>
+    <rect x="38" y="398" width="884" height="115" rx="27" fill="#050910" opacity=".42"/>
+    <rect x="40" y="392" width="880" height="114" rx="26" fill="url(#shelf)" stroke="#7393a7" stroke-opacity=".62"/>
+    <g text-anchor="middle" font-size="16" font-weight="600">
+      <rect x="46" y="409" width="140" height="79" rx="15" fill="#263a60" stroke="#9cffed" stroke-width="2.5"/>
+      <rect x="198" y="413" width="128" height="72" rx="13.5" fill="#225357"/>
+      <rect x="343" y="413" width="128" height="72" rx="13.5" fill="#343c75"/>
+      <rect x="489" y="413" width="128" height="72" rx="13.5" fill="#722f47"/>
+      <rect x="634" y="413" width="128" height="72" rx="13.5" fill="#254765"/>
+      <rect x="780" y="413" width="128" height="72" rx="13.5" fill="#524532"/>
+      <text x="116" y="454">Cinema</text><text x="262" y="454">Music</text>
+      <text x="407" y="454">Photos</text><text x="553" y="454">Live TV</text>
+      <text x="698" y="454">Library</text><text x="844" y="454">Radio</text>
     </g>
+    <text x="116" y="504" text-anchor="middle" font-size="13" font-weight="600">Cinema</text>
+    <path d="M52 540v-2a12 12 0 0 1 12-12h104a12 12 0 0 1 12 12v2
+      m18 0v-2a12 12 0 0 1 12-12h104a12 12 0 0 1 12 12v2
+      m17 0v-2a12 12 0 0 1 12-12h104a12 12 0 0 1 12 12v2
+      m18 0v-2a12 12 0 0 1 12-12h104a12 12 0 0 1 12 12v2
+      m17 0v-2a12 12 0 0 1 12-12h104a12 12 0 0 1 12 12v2
+      m18 0v-2a12 12 0 0 1 12-12h104a12 12 0 0 1 12 12v2" fill="#35465c"/>
   </g>
 </svg>

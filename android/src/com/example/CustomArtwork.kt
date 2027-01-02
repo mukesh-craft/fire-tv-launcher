@@ -53,14 +53,19 @@ internal object CustomArtwork {
         opts.inJustDecodeBounds = false
         val source = decode() ?: throw IOException("Cannot decode image")
         try {
-            val tile = Bitmap.createBitmap(256, 144, Bitmap.Config.ARGB_8888)
+            // Store one private master, preserving higher resolution only when
+            // the sampled source is large enough to fill its contained bounds.
+            val highRes = minOf(512f / source.width, 288f / source.height) <= 1f
+            val width = if (highRes) 512 else 256
+            val height = if (highRes) 288 else 144
+            val tile = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             try {
-                val scale = minOf(256f / source.width, 144f / source.height)
-                val dx = (256 - source.width * scale) / 2
-                val dy = (144 - source.height * scale) / 2
+                val scale = minOf(width.toFloat() / source.width, height.toFloat() / source.height)
+                val dx = (width - source.width * scale) / 2
+                val dy = (height - source.height * scale) / 2
                 Canvas(tile).apply {
                     drawColor(0xff161b26.toInt())
-                    drawBitmap(source, null, RectF(dx, dy, 256 - dx, 144 - dy), Paint(Paint.FILTER_BITMAP_FLAG))
+                    drawBitmap(source, null, RectF(dx, dy, width - dx, height - dy), Paint(Paint.FILTER_BITMAP_FLAG))
                 }
                 val directory = requireNotNull(target.baseFile.parentFile)
                 check(directory.isDirectory || directory.mkdirs())

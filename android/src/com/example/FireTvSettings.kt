@@ -12,6 +12,7 @@ import android.widget.Toast
 
 internal object FireTvSettings {
     const val PREFS = "launcher"
+    const val REDUCE_TRANSPARENCY = "reduce_transparency"
     const val CLOCK_24H = "clock_24h"
     const val HIDDEN_APPS = "hidden"
 

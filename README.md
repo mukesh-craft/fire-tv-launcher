@@ -119,17 +119,35 @@ Open **Fire TV Launcher** from the device's apps list. The app declares itself a
 
 <!-- coderabbit-ai-generated-section:v1:3a03fba94ac818689e40477f44560e083d7cfa0ee1ccec9a1c7ad3bb90192cf3 -->
 
-- **Directional pad:** move between apps in the dock and grid. In Control Center, use up and down to select an action.
-- **Select:** open the focused app or activate a Control Center action.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0fca6e9d5d6098796a46ef1e5c05ff54cb2798b3a79553a71b57eefce7f0cc7a -->
+
+- **Directional pad:** move through the six favorites and Apps grid. Up from Favorites opens the navigation bar; Left and Right move between Home, Apps, Library, Search, and the separate clock and Settings button. Down returns to the current app row.
+- **Select:** open the focused app, destination, or Control Center action.
+
+<!-- /coderabbit-ai-generated:v1 -->
 <!-- coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated-section:v1:c2b1e983685875d939bd3b2ae3dbec8e8eff93b41c50ff3a476916d08d75e891 -->
 
-- **Menu** or **Settings:** open or close Control Center. **Menu → Select** opens App Options for the focused app.
-- **Search:** find apps by name or package when Fire OS forwards the key. **Menu → Search Apps** works with a standard D-pad.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:31b7a552c415f8ee2b001c490480cf29291c7b42d3ca8899ca85b1378e1d9273 -->
+
+- **Menu** or **Settings:** open or close Control Center. Up moves from the first row of actions to the categories, Left and Right choose a category, and Down enters its actions. App Options is in **App actions**.
+- **Search:** use the navigation bar, the App actions category, or the Search key on remotes that forward it.
 
 <!-- /coderabbit-ai-generated:v1 -->
-- **Back:** close Control Center, or move the launcher to the background.
+
+<!-- /coderabbit-ai-generated:v1 -->
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:dbb19d8b500a2f3834107deafbdcf4a1e4ffb82226d24a4c30374330bac781e5 -->
+
+- **Back:** in Control Center, return to the categories, then close it to restore focus. From the app rows, Back moves the launcher to the background.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
@@ -142,8 +160,20 @@ Open **Fire TV Launcher** from the device's apps list. The app declares itself a
 - **App Options:** Launch, pin or unpin, move within the pinned or unpinned group, rename, set a category or hide. To move, choose the destination number. To clear a name or category, erase the text, then select Save. Pinned apps appear before other apps. Only the first six fit in the dock.
 - **Library:** browse all visible apps, pinned apps, categories or up to 12 recently opened apps. Selecting a result opens its options. Recent means this launcher successfully handed a launch request to Fire OS.
 - **Restore a hidden app** in Library restores one app. **Show Hidden Apps** in Control Center restores all. Hidden apps stay out of search, recents and categories.
-- **App info** and **Choose artwork** require a compatible Fire OS handler. Choose an image with the system picker. The launcher stores a fitted 256×144 PNG in private storage, independent of the original. **Reset artwork** restores the installed artwork. No broad storage permission is required.
-- **Back** dismisses a library sheet. For text entry use the system keyboard, then move down to Save or a search result.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:649c596e70206b5e2b88803f7d3488c5f03cf83e3ee5865367e56b5d9b52c50f -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:14331c59d83a9c73f57dc051b519282a1a1bb5ca84cc969d6d1442b57d9173b0 -->
+
+- **App info** and **Choose artwork** require a compatible Fire OS handler. The picker stores a fitted PNG in private storage. **Reset artwork** restores the installed artwork. The picker does not use broad storage permission.
+
+<!-- /coderabbit-ai-generated:v1 -->
+- **Back** from an app's options in Library or Search restores that list and selection. Use the system keyboard for text entry, then move down to Save or a search result.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The existing private launcher preferences retain the clock and hidden set. A versioned JSON snapshot stores pin membership, order, names, categories and recents alongside the previous snapshot for recovery. Existing installations start with their original hidden list and default alphabetical order. Invalid snapshots fall back to the previous valid snapshot or defaults. Artwork uses Android AtomicFile separately. Unavailable packages disappear from the catalog; their customizations remain for reinstallation. Clearing the launcher's data erases these preferences and images.
 
@@ -155,9 +185,15 @@ The existing private launcher preferences retain the clock and hidden set. A ver
 
 ## Settings
 
-Open **Control Center → Settings** with the remote. Use Up and Down to find a category, Right or Select to enter its controls, Left to return to the categories, and Back to return to Control Center. The **Sound** shortcut opens the audio page directly.
+<!-- coderabbit-ai-generated:v1 -->
 
-- **Change here:** media volume and mute on supported audio outputs, Do Not Disturb where permitted, the Home clock format, and hidden app restoration.
+<!-- coderabbit-ai-generated-section:v1:736326e19e18736dd52a9bab66942ecdb5f1545ac684eec4fbc5981367dcf7ce -->
+
+Open **Control Center → Launcher → Settings** or select the clock and Settings button in the navigation bar. Use Up and Down to find a category, Right or Select to enter its controls, and Left to return to the categories. The **Sound** shortcut opens the audio page directly.
+
+- **Change here:** media volume and mute on supported audio outputs, Do Not Disturb where permitted, the Home clock format, reduced transparency, and hidden app restoration.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Open device settings:** network, display and audio, applications, Bluetooth and remotes, equipment, live TV, Amazon accounts and profiles, preferences, notifications, accessibility, and device maintenance. These shortcuts open the matching system page where available, or the main settings screen with a hint. **Fire TV Settings** opens the full system menu for any option your device provides.
 
 Do Not Disturb requires Android 6.0 or later and notification policy access. TVs and receivers may control their own volume. Fire OS handles account changes, parental controls, HDMI-CEC, updates, restart, and reset. Available system pages and controls vary by model and Fire OS version.
@@ -182,9 +218,27 @@ The cache counts RGBA icons and single-channel title masks. It admits up to 10 M
 
 <!-- /coderabbit-ai-generated:v1 -->
 
-For a custom build, pass `-PfireTvArtworkBudgetKiB=8192` and/or `-PfireTvTrimArtworkBudgetKiB=3072` to Gradle. The application redraws on demand for remote input, animations, visible updates, and surface changes.
+<!-- coderabbit-ai-generated:v1 -->
 
-See [profiling and device checks](docs/fire-tv-verification.md) for a repeatable Fire TV comparison. No Fire TV was available for baseline or after-change measurements in the development sandbox.
+<!-- coderabbit-ai-generated-section:v1:c482a22940facc6ff1909000c1c89ff82a6579e6b095a642d3bac50066e93934 -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:764debdee557120c86c192ba75a9736832118031bc2d65a5cc174662c405e6db -->
+
+For a custom build, pass `-PfireTvArtworkBudgetKiB=8192` and/or `-PfireTvTrimArtworkBudgetKiB=3072` to Gradle. The bundled lake photo stays fixed while focus and panels move over it. The launcher uses one RGB565 backdrop (1280×720 on compact devices or HD output, 1920×1080 otherwise). It releases the CPU upload buffer after upload and keeps the app tile cache separate. An existing local `Pictures/Glass/background.jpg` can override the bundled backdrop. No network artwork or new permissions are needed.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f1ad5842e389179c895ea8377043bcef686e91bf5e0dd1fa524c7e2252bfa6e3 -->
+
+See [how the native liquid glass works](docs/liquid-glass.md) for the optical effect, texture budget, and checks. Use the [profiling and device checklist](docs/fire-tv-verification.md) to compare builds on your Fire TV. No Fire TV was available for device measurements in the development sandbox.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

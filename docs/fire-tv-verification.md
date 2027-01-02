@@ -37,6 +37,30 @@ Compare the original branch commit `28fa2cc8e43d4299ac202b4c4bf1e468f6a803de` wi
 
 <!-- /coderabbit-ai-generated:v1 -->
 
-## Current evidence
+<!-- coderabbit-ai-generated:v1 -->
 
-Local unit tests, the Android lint and dual-ABI APK build, and a host JNI/software OpenGL check are separate from the device checks above. No physical device was available for before/after profiling, remote input, Fire OS settings permissions, or runtime validation. No hardware performance figures are reported.
+<!-- coderabbit-ai-generated-section:v1:203a5d55ed5ab442eb6f0939776e1d3b9e6026de509b1371c2390ab69c306a91 -->
+
+## Renderer polish comparison
+
+For this renderer change, use audited commit `3da1e0179453989b6b2c76138c867b0cc76bc3cc` as the baseline. Use the same devices and workload described above.
+
+- Capture Home, Apps with the first and a later row focused, Control Center with each category selected, the Library, and Settings at 720p and 1080p. Include mixed Latin/Arabic or Latin/Hebrew, CJK, emoji, and long labels. Check clipping at the panel, overscan margins and drawer columns.
+- Check remote focus: Up from the dock reaches navigation, Left/Right changes the tab, and Down returns to the content. In Control Center, Up from the first grid row returns to categories. Back from the grid returns to categories; Back from categories closes the panel. MENU closes it directly. Confirm focus returns to the previous app or destination. Test every action with a real Fire TV remote.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:be231eb786daab68ae9114d9cb9dca8039a4e66fd4fa780bb637512fd131ec3a -->
+
+- Verify that the bundled lake photo remains fixed during rapid focus movement, after sitting idle, and when opening Control Center. Check long app labels against the photo at 720p and 1080p. Repeat with a wide or tall legacy `Pictures/Glass/background.jpg`; it should crop without stretching.
+- Background the launcher during wallpaper decode and verify the image returns after EGL context recreation. Repeat after opening and returning from a video app. Confirm the wallpaper upload buffer becomes unreferenced after upload and the app artwork cache stays within its existing admission policy.
+- After a brief transition, verify frames stop between clock updates. Compare normal and reduced transparency. Record device PSS and graphics memory where available. The backdrop payload is 1.76 MiB in compact mode or 3.96 MiB at 1080p before driver overhead. There is no separate hero texture.
+
+<!-- /coderabbit-ai-generated:v1 -->
+- For a host shader sanity check, run `python3 scripts/check-gles2-shaders.py` on Linux with Mesa EGL and GLES2. It compiles and links the same sources with both precision paths. This does not exercise the Fire TV driver.
+
+The visual direction follows Apple's [Top Shelf](https://developer.apple.com/design/human-interface-guidelines/top-shelf), [Focus and selection](https://developer.apple.com/design/human-interface-guidelines/focus-and-selection), [Tab bars](https://developer.apple.com/design/human-interface-guidelines/tab-bars), [Typography](https://developer.apple.com/design/human-interface-guidelines/typography), [Layout](https://developer.apple.com/design/human-interface-guidelines/layout), and [Liquid Glass](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass) guidance. [GlassOS](https://github.com/AbhishekKaisar/glassos-tv) is a separate design reference. The launcher keeps its own GLES2 renderer and warps the shared backdrop at the surface edge without per-surface blur textures.
+
+No physical Fire TV was available in this sandbox. Device screenshots, input tests, and before/after performance and memory measurements are pending. A launcher update cannot supply missing Fire OS security patches.
+
+
+<!-- /coderabbit-ai-generated:v1 -->

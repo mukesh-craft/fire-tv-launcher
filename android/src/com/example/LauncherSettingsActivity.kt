@@ -63,9 +63,9 @@ class LauncherSettingsActivity : Activity() {
         page = Page.entries.firstOrNull { it.name == initial } ?: Page.NETWORK
 
         val root = column().apply {
-            setPadding(px(52), px(34), px(52), px(24))
+            setPadding(px(54), px(40), px(54), px(40))
             background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR, intArrayOf(0xff10434c.toInt(), 0xff101d31.toInt(), 0xff070b14.toInt())
+                GradientDrawable.Orientation.TL_BR, LauncherTheme.backdrop()
             )
         }
         root.addView(text("Settings", 38, bold = true))
@@ -75,11 +75,11 @@ class LauncherSettingsActivity : Activity() {
         val list = column().apply { setPadding(px(6), px(6), px(6), px(6)) }
         sidebar.addView(list)
         panes.addView(sidebar, LinearLayout.LayoutParams(px(340), -1).apply { marginEnd = px(20) })
-        detailScroll = scroll().apply { background = surface(0xc0111f32.toInt(), 24) }
+        detailScroll = scroll().apply { background = surface(LauncherTheme.PANEL, 24) }
         detail = column().apply { setPadding(px(26), px(20), px(26), px(20)) }
         detailScroll.addView(detail)
         panes.addView(detailScroll, LinearLayout.LayoutParams(0, -1, 1f))
-        root.addView(text("Right or Select: Open   •   Left: Categories   •   Back: Control Center", 15, secondary = true).apply {
+        root.addView(text("Right or Select: Open   •   Left: Categories   •   Back: Launcher", 15, secondary = true).apply {
             setPadding(0, px(12), 0, 0)
         })
         for (entry in Page.entries) {
@@ -216,7 +216,15 @@ class LauncherSettingsActivity : Activity() {
                 systemRow("Updates, restart and reset", section = "My Fire TV")
             }
             Page.LAUNCHER -> {
-                status { if (preferences.getBoolean(FireTvSettings.CLOCK_24H, false)) "Home clock: 24-hour" else "Home clock: 12-hour" }
+                status {
+                    val clock = if (preferences.getBoolean(FireTvSettings.CLOCK_24H, false)) "24-hour" else "12-hour"
+                    val surface = if (preferences.getBoolean(FireTvSettings.REDUCE_TRANSPARENCY, false)) "Opaque" else "Liquid"
+                    "Home clock: $clock  •  Launcher material: $surface"
+                }
+                row("Toggle reduced transparency") {
+                    val current = preferences.getBoolean(FireTvSettings.REDUCE_TRANSPARENCY, false)
+                    preferences.edit().putBoolean(FireTvSettings.REDUCE_TRANSPARENCY, !current).apply()
+                }
                 row("Switch Home clock format") {
                     val current = preferences.getBoolean(FireTvSettings.CLOCK_24H, false)
                     preferences.edit().putBoolean(FireTvSettings.CLOCK_24H, !current).apply()
@@ -265,17 +273,18 @@ class LauncherSettingsActivity : Activity() {
     private fun button(parent: LinearLayout, label: String, click: () -> Unit): Button = Button(this).apply {
         text = label
         setAllCaps(false)
+        typeface = LauncherTheme.medium
         textAlignment = View.TEXT_ALIGNMENT_VIEW_START
         gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
         setTextSize(TypedValue.COMPLEX_UNIT_PX, px(19).toFloat())
         setTextColor(ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-            intArrayOf(0xff101928.toInt(), Color.WHITE)
+            intArrayOf(LauncherTheme.FOCUS_INK, Color.WHITE)
         ))
         background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), surface(0xff9bf5e2.toInt(), 13))
-            addState(intArrayOf(android.R.attr.state_activated), surface(0xff256062.toInt(), 13))
-            addState(intArrayOf(), surface(0x99263950.toInt(), 13))
+            addState(intArrayOf(android.R.attr.state_focused), surface(LauncherTheme.FOCUS, 13))
+            addState(intArrayOf(android.R.attr.state_activated), surface(LauncherTheme.ACTIVE, 13))
+            addState(intArrayOf(), surface(LauncherTheme.ROW, 13))
         }
         setPadding(px(16), px(8), px(16), px(8))
         minHeight = px(48)
@@ -293,7 +302,7 @@ class LauncherSettingsActivity : Activity() {
         TextView(this).apply {
             text = value
             setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size).toFloat())
-            setTextColor(if (secondary) 0xffb9c9e2.toInt() else Color.WHITE)
+            setTextColor(if (secondary) LauncherTheme.SECONDARY else Color.WHITE)
             typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
 
