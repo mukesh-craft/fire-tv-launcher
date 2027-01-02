@@ -7,6 +7,7 @@ permissions=$("$tools/aapt" dump permissions "$apk" | sed -n "s/^uses-permission
 diff -u - <(echo "$permissions") <<'EXPECTED'
 android.permission.ACCESS_NOTIFICATION_POLICY
 android.permission.MODIFY_AUDIO_SETTINGS
+android.permission.READ_EXTERNAL_STORAGE
 EXPECTED
 if [[ ${2:-} == release ]]; then
     manifest=$("$tools/aapt" dump badging "$apk")
